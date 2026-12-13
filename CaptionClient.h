@@ -1,0 +1,9 @@
+#import "Tracks.h"
+@interface CaptionClient : NSObject <NSURLSessionTaskDelegate>
++ (instancetype)shared;
++ (NSURL *)endpoint:(NSString *)raw;
++ (NSDictionary *)decode:(NSData *)response count:(NSInteger)n;
+- (BOOL)saveKey:(NSString *)key endpoint:(NSURL *)url;
+- (void)cancel;
+- (void)generate:(LRCTracks *)tracks completion:(void (^)(NSString *status))done;
+@end

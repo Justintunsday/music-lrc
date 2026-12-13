@@ -4,8 +4,9 @@ THEOS_PACKAGE_SCHEME = rootless
 INSTALL_TARGET_PROCESSES = Music
 include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = JTTrackCaption
-JTTrackCaption_FILES = Tweak.x Tracks.m
+JTTrackCaption_FILES = Tweak.x Tracks.m CaptionClient.m
 JTTrackCaption_CFLAGS = -fobjc-arc
-JTTrackCaption_FRAMEWORKS = Foundation UIKit MediaPlayer
+JTTrackCaption_FRAMEWORKS = Foundation UIKit Security
 include $(THEOS_MAKE_PATH)/tweak.mk
+
 

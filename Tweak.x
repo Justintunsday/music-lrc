@@ -1,7 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
-#import "Tracks.h"
+#import "CaptionClient.h"
 
 static LRCTracks *tracks;
 static void event(NSString *message);
@@ -16,7 +16,7 @@ static void refreshTime(void) {
     getInfo(dispatch_get_main_queue(), ^(NSDictionary *info){
         NSString *identifier=[info[@"kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] description] ?: info[@"kMRMediaRemoteNowPlayingInfoTitle"];
         if (identifier && ![item isEqual:identifier]) {
-            if (item && CFAbsoluteTimeGetCurrent()-parsed>2) { ++generation; tracks=nil; }
+            if (item && CFAbsoluteTimeGetCurrent()-parsed>2) { ++generation; tracks=nil; [CaptionClient.shared cancel]; }
             item=[identifier copy];
             event(@"now playing item changed");
         }
@@ -37,6 +37,7 @@ static void event(NSString *message) {
     }
 }
 @interface LRCPanel : UIButton <UITableViewDataSource>
+@property(nonatomic,copy) NSString *status;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,strong) UITableView *list;
 @property(nonatomic,strong) LRCTracks *model;
@@ -60,13 +61,106 @@ static void event(NSString *message) {
     if (!allowed) a.attributes=UIMenuElementAttributesDisabled;
     return a;
 }
+- (UIViewController *)presenter {
+    UIViewController *vc=self.window.rootViewController;
+    while (vc.presentedViewController) vc=vc.presentedViewController;
+    return vc;
+}
+- (void)message:(NSString *)s {
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"自动翻译" message:s preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [[self presenter] presentViewController:a animated:YES completion:nil];
+}
+- (void)settings {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"LLM 翻译设置" message:@"兼容 Chat Completions。保存后自动翻译保持关闭。密钥留空沿用同一地址的已存密钥。" preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *fields=@[@"HTTPS 接口地址或 /v1",@"模型名称",@"API 密钥（可选）",@"目标语言"];
+    NSArray *values=@[[d stringForKey:@"JTCaption.url"] ?: @"",[d stringForKey:@"JTCaption.model"] ?: @"",@"",[d stringForKey:@"JTCaption.language"] ?: @"简体中文"];
+    for (NSInteger i=0;i<4;i++) [a addTextFieldWithConfigurationHandler:^(UITextField *f) {
+        f.placeholder=fields[i]; f.text=values[i]; f.secureTextEntry=i==2;
+        f.autocorrectionType=UITextAutocorrectionTypeNo;
+        f.autocapitalizationType=UITextAutocapitalizationTypeNone;
+        if (i==0) f.keyboardType=UIKeyboardTypeURL;
+    }];
+    __weak UIAlertController *weakAlert=a;
+    [a addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        NSArray<UITextField *> *f=weakAlert.textFields;
+        NSURL *url=[CaptionClient endpoint:f[0].text];
+        NSString *model=[f[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *secret=f[2].text;
+        NSString *error=nil;
+        if (!url || !model.length || !f[3].text.length) error=@"请填写 HTTPS 地址、模型和目标语言。";
+        else if (secret.length && ![CaptionClient.shared saveKey:secret endpoint:url]) error=@"无法写入钥匙串，设置未保存。";
+        if (error) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [self message:error]; });
+            return;
+        }
+        [CaptionClient.shared cancel];
+        [d setBool:NO forKey:@"JTCaption.consent"];
+        [d setObject:url.absoluteString forKey:@"JTCaption.url"];
+        [d setObject:model forKey:@"JTCaption.model"];
+        [d setObject:f[3].text forKey:@"JTCaption.language"];
+        self.status=nil; [self configure];
+    }]];
+    if ([d stringForKey:@"JTCaption.url"].length)
+        [a addAction:[UIAlertAction actionWithTitle:@"删除当前密钥并停用" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+            [CaptionClient.shared cancel];
+            [d setBool:NO forKey:@"JTCaption.consent"];
+            [CaptionClient.shared saveKey:@"" endpoint:[CaptionClient endpoint:values[0]]];
+            self.status=nil; [self configure];
+        }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [[self presenter] presentViewController:a animated:YES completion:nil];
+}
+- (void)generate {
+    LRCTracks *current=_model;
+    if (!current || !self.window || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
+    __weak LRCPanel *weakSelf=self;
+    [CaptionClient.shared generate:current completion:^(NSString *status){
+        LRCPanel *panel=weakSelf;
+        if (!panel || current!=tracks) return;
+        panel.status=status;
+        [panel configure];
+    }];
+}
+- (void)consent {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    if ([d boolForKey:@"JTCaption.consent"]) {
+        [CaptionClient.shared cancel]; [d setBool:NO forKey:@"JTCaption.consent"];
+        self.status=nil; [self configure]; return;
+    }
+    NSString *url=[d stringForKey:@"JTCaption.url"];
+    if (!url.length) { [self settings]; return; }
+    NSString *message=[NSString stringWithFormat:@"打开同步歌词时，会将缺少翻译或发音的歌词行发送至 %@，使用 %@ 生成%@翻译和拉丁注音。服务商可能收费。可随时在本菜单关闭。",url,[d stringForKey:@"JTCaption.model"],[d stringForKey:@"JTCaption.language"]];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"开启自动翻译？" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"允许并开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+        [d setBool:YES forKey:@"JTCaption.consent"];
+        self.translated=YES; [d setBool:YES forKey:@"JTCaption.translated"];
+        [self configure]; [self generate];
+    }]];
+    [[self presenter] presentViewController:a animated:YES completion:nil];
+}
+- (UIMenu *)llmMenu {
+    __weak LRCPanel *w=self;
+    UIAction *settings=[UIAction actionWithTitle:@"翻译设置" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){ [w settings]; }];
+    UIAction *toggle=[UIAction actionWithTitle:@"LLM 自动翻译" image:[UIImage systemImageNamed:@"sparkles"] identifier:nil handler:^(UIAction *a){ [w consent]; }];
+    BOOL on=[NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"];
+    toggle.state=on ? UIMenuElementStateOn : UIMenuElementStateOff;
+    NSMutableArray *options=[NSMutableArray arrayWithObjects:toggle,settings,nil];
+    if (on) {
+        UIAction *retry=[UIAction actionWithTitle:self.status ?: @"重新请求" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *a){ [w generate]; }];
+        [options addObject:retry];
+    }
+    return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:options];
+}
 - (void)configure {
     BOOL show=self.hasTranslation || self.hasReading;
     self.menu=[UIMenu menuWithTitle:@"翻译和发音" children:@[
         [self option:@"显示翻译" symbol:@"character.bubble" key:@"translated" allowed:_model.translations.count>0],
         [self option:@"显示发音" symbol:@"waveform" key:@"roman" allowed:_model.readings.count>0],
         [self option:@"隐藏原文" symbol:@"eye.slash" key:@"hideSource" allowed:show],
-        [self option:@"放大发音" symbol:@"textformat.size" key:@"largeReading" allowed:self.hasReading]]];
+        [self option:@"放大发音" symbol:@"textformat.size" key:@"largeReading" allowed:self.hasReading], [self llmMenu]]];
     self.backgroundColor=[UIColor colorWithWhite:1 alpha:show ? 0.94 : 0.19];
     self.tintColor=show ? UIColor.blackColor : UIColor.whiteColor;
     self.accessibilityValue=show ? @"已开启" : @"未开启";
@@ -111,7 +205,7 @@ static void event(NSString *message) {
     return cell;
 }
 - (void)update {
-    if (_model!=tracks) { _model=tracks; [self configure]; return; }
+    if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; return; }
     if (_list.hidden || !_model.lines.count) return;
     NSDictionary *line=[_model at:elapsed];
     NSInteger row=line ? (NSInteger)[_model.lines indexOfObjectIdenticalTo:line] : -1;
@@ -161,7 +255,7 @@ static void event(NSString *message) {
         [self setValue:@([NSUserDefaults.standardUserDefaults boolForKey:[@"JTCaption." stringByAppendingString:key]]) forKey:key];
     }
     _model=tracks;
-    [self configure];
+    [self configure]; [self generate];
 }
 @end
 %group XML
@@ -172,15 +266,9 @@ static void event(NSString *message) {
         NSData *copy=[data copy];
         dispatch_async(dispatch_get_main_queue(), ^{
             parsed=CFAbsoluteTimeGetCurrent(); NSUInteger rev=++generation;
-            tracks=nil;
+            tracks=nil; [CaptionClient.shared cancel];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
-                NSString *file=[NSTemporaryDirectory() stringByAppendingPathComponent:@"JTCaptionTest.ttml"];
-                NSData *fixture=[NSData dataWithContentsOfFile:file];
-                if (fixture.length) {
-                    LRCTracks *test=[[LRCTracks alloc] initWithData:fixture];
-                    if (test.lines.count) { r=test; event(@"LOCAL TEST FIXTURE"); }
-                }
                 event([NSString stringWithFormat:@"lines=%lu translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) tracks=r; });
             });
@@ -215,5 +303,7 @@ static void event(NSString *message) {
         event(getInfo ? @"async clock enabled" : @"clock missing");
     }
 }
+
+
 
 

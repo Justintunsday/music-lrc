@@ -49,7 +49,7 @@ static double stamp(NSString *s) {
                 map[key]=s;
             }
         } else if (!track && start>=0 && s.length) {
-            [_lines addObject:@{@"start":@(start),@"end":@(finish),@"key":key ?: @"",@"text":s}];
+            [_lines addObject:@{@"start":@(start),@"end":@(finish),@"key":key.length ? key : [NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count],@"text":s}];
         }
         buffer=nil; element=nil;
     }
@@ -67,3 +67,4 @@ static double stamp(NSString *s) {
     return [line[@"end"] doubleValue]>0 && [line[@"end"] doubleValue]<=t ? nil : line;
 }
 @end
+

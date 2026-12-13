@@ -1,0 +1,12 @@
+<tt xmlns:itunes="urn:test"><head><metadata><iTunesMetadata>
+<translations><translation xml:lang="zh-Hans">
+<text for="L1">夜空中的星星</text><text for="L2">听见海浪的声音</text><text for="L3">天亮了</text>
+</translation></translations>
+<transliterations><transliteration xml:lang="ja-Latn">
+<text for="L1">Yozora no hoshi</text><text for="L2">Nami no oto ga kikoeru</text><text for="L3">Asa ga kita</text>
+</transliteration></transliterations>
+</iTunesMetadata></metadata></head><body><div>
+<p itunes:key="L1" begin="0s" end="8s">夜空の星</p>
+<p itunes:key="L2" begin="8s" end="16s">波の音が聞こえる</p>
+<p itunes:key="L3" begin="16s" end="300s">朝が来た</p>
+</div></body></tt>

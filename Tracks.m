@@ -191,8 +191,8 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     for (NSDictionary *row in _lines) {
         NSArray *words=row[@"words"];
         if (!words.count) continue;
-        double start=[words.firstObject[@"start"] doubleValue], end=[words.lastObject[@"end"] doubleValue];
-        double gap=MAX(0,MAX(start-time,time-end));
+        double wordStart=[words.firstObject[@"start"] doubleValue], end=[words.lastObject[@"end"] doubleValue];
+        double gap=MAX(0,MAX(wordStart-time,time-end));
         if (gap>=distance) continue;
         if (![row[@"text"] isEqual:text]) {
             if (!folded) folded=foldLine(text,nil);

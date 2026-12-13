@@ -4,6 +4,9 @@
 #import "CaptionClient.h"
 
 static LRCTracks *tracks;
+static BOOL localOnly(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.localOnly"];
+}
 static void event(NSString *message);
 static NSUInteger generation;
 typedef void (*LRCGetInfo)(dispatch_queue_t,void (^)(NSDictionary *));
@@ -203,7 +206,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
 }
 - (void)generate {
     LRCTracks *current=_model;
-    if (!current || !self.window || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
+    if (localOnly() || !current || !self.window || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
     __weak LRCPanel *weakSelf=self;
     [CaptionClient.shared generate:current completion:^(NSString *status){
         LRCPanel *panel=weakSelf;
@@ -231,6 +234,11 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     [[self presenter] presentViewController:a animated:YES completion:nil];
 }
 - (UIMenu *)llmMenu {
+    if (localOnly()) {
+        UIAction *note=[UIAction actionWithTitle:@"本地验证 · LLM 已停用" image:nil identifier:nil handler:^(UIAction *a){}];
+        note.attributes=UIMenuElementAttributesDisabled;
+        return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[note]];
+    }
     __weak LRCPanel *w=self;
     UIAction *settings=[UIAction actionWithTitle:@"翻译设置" image:[UIImage systemImageNamed:@"gearshape"] identifier:nil handler:^(UIAction *a){ [w settings]; }];
     UIAction *toggle=[UIAction actionWithTitle:@"LLM 自动翻译" image:[UIImage systemImageNamed:@"sparkles"] identifier:nil handler:^(UIAction *a){ [w consent]; }];
@@ -675,6 +683,10 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.Music"]) return;
         NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+        if (localOnly()) {
+            [prefs setBool:NO forKey:@"JTCaption.consent"];
+            event(@"local verification: LLM disabled");
+        }
         if (![prefs boolForKey:@"JTCaption.nativeRows1"]) {
             [prefs setBool:NO forKey:@"JTCaption.consent"];
             [prefs setBool:YES forKey:@"JTCaption.nativeRows1"];

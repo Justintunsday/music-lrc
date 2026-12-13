@@ -301,10 +301,21 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             if (updated) { [row setNeedsLayout]; changed++; }
         }
     }
-    if (changed) {
-        [host setNeedsLayout];
+    // The Swift controller caches its row heights by bounds. Invalidate once
+    // per explicit mode/track change, never from a scroll or playback callback.
+    if (changed && host.window && host.bounds.size.width>1) {
+        [UIView performWithoutAnimation:^{
+            CGRect bounds=host.bounds;
+            CGRect resized=bounds;
+            resized.size.width+=1.0/host.window.screen.scale;
+            host.bounds=resized;
+            [host setNeedsLayout]; [host layoutIfNeeded];
+            host.bounds=bounds;
+            [host setNeedsLayout]; [host layoutIfNeeded];
+        }];
     }
-    if (changed) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+    if (changed) for (NSInteger delay=2;delay<=32;delay+=10) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (!host.window) return;
         NSInteger retained=0,clipped=0;
         for (UIView *scroll in host.subviews) for (UIView *row in scroll.subviews) {
             if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;

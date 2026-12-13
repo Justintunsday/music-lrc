@@ -11,6 +11,14 @@ static LRCGetInfo getInfo;
 static NSString *catalogID;
 static NSString *item;
 static CFAbsoluteTime parsed;
+static double elapsedTime, playbackRate;
+static CFAbsoluteTime elapsedAt;
+static BOOL hasClock;
+static double currentPlaybackTime(void) {
+    if (!hasClock) return -1;
+    double dt=playbackRate>0 ? (CFAbsoluteTimeGetCurrent()-elapsedAt)*playbackRate : 0;
+    return MAX(0, elapsedTime+dt);
+}
 static void refreshTime(void) {
     if (!getInfo) return;
     getInfo(dispatch_get_main_queue(), ^(NSDictionary *info){
@@ -23,6 +31,15 @@ static void refreshTime(void) {
         NSString *song=[info[@"kMRMediaRemoteNowPlayingInfoiTunesStoreIdentifier"] description] ?: [info[@"kMRMediaRemoteNowPlayingInfoStoreIdentifier"] description];
         if (song && ![catalogID isEqual:song]) event([song longLongValue]>0 ? @"catalog ID present" : @"no catalog ID");
         catalogID=song;
+        NSNumber *el=info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"];
+        if ([el isKindOfClass:NSNumber.class]) {
+            elapsedTime=el.doubleValue;
+            NSDate *ts=info[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
+            elapsedAt=[ts isKindOfClass:NSDate.class] ? [ts timeIntervalSinceReferenceDate] : CFAbsoluteTimeGetCurrent();
+            NSNumber *rate=info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"];
+            playbackRate=[rate isKindOfClass:NSNumber.class] ? rate.doubleValue : 1.0;
+            hasClock=YES;
+        }
     });
 }
 static void event(NSString *message) {
@@ -63,7 +80,8 @@ static void includeNative(id info,LRCTracks *r) {
         if ([text isKindOfClass:NSString.class] && [text length]) r.translations[key]=text;
     }
 }
-static char baseKey, renderedKey;
+static char baseKey, renderedKey, sourceRangeKey, wordStateKey;
+static BOOL inWordPaint;
 static NSAttributedString *sourceLabel(UILabel *label) {
     NSAttributedString *old=objc_getAssociatedObject(label,&renderedKey);
     if (old && [old.string isEqualToString:label.attributedText.string]) return objc_getAssociatedObject(label,&baseKey);
@@ -88,14 +106,18 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         [out appendAttributedString:[[NSAttributedString alloc] initWithString:out.length ? [@"\n" stringByAppendingString:text] : text attributes:attrs]];
     };
     append(reading,large || hide);
+    NSRange srcRange=NSMakeRange(0,0);
     if (!hide || !active) {
         if (out.length) [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:[base attributesAtIndex:0 effectiveRange:NULL]]];
+        srcRange=NSMakeRange(out.length,base.length);
         [out appendAttributedString:base];
     }
     append(translation,hide && !reading.length);
     if ([out.string isEqualToString:label.text] && [out isEqualToAttributedString:label.attributedText]) return NO;
     objc_setAssociatedObject(label,&baseKey,active ? base : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(label,&renderedKey,active ? out : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label,&sourceRangeKey,active ? [NSValue valueWithRange:srcRange] : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(label,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     label.attributedText=out;
     [label invalidateIntrinsicContentSize];
     return YES;
@@ -457,20 +479,73 @@ static void fitNativeLabel(UIView *row) {
         target.frame=frame;
     }
 }
+static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model) {
+    if (!model || !model.wordCount || active.alpha<0.05) return;
+    double now=currentPlaybackTime();
+    if (now<0) return;
+    NSAttributedString *baseline=objc_getAssociatedObject(active,&renderedKey) ?: active.attributedText;
+    if (!baseline.length) return;
+    NSValue *rangeVal=objc_getAssociatedObject(active,&sourceRangeKey);
+    NSRange srcRange=rangeVal ? rangeVal.rangeValue : NSMakeRange(0, baseline.length);
+    if (!srcRange.length || NSMaxRange(srcRange)>baseline.length) return;
+    NSString *srcNorm=normalized([baseline.string substringWithRange:srcRange]);
+    if (!srcNorm.length) return;
+    NSDictionary *best=nil;
+    double bestDist=1e9;
+    for (NSDictionary *line in model.lines) {
+        NSArray *words=line[@"words"];
+        if (!words.count) continue;
+        if (![normalized(line[@"text"]) isEqualToString:srcNorm]) continue;
+        double st=[line[@"start"] doubleValue], en=[line[@"end"] doubleValue];
+        double dist=(now>=st && (en<=st || now<=en)) ? 0 : MIN(fabs(now-st), fabs(now-en));
+        if (dist<bestDist) { bestDist=dist; best=line; if (dist==0) break; }
+    }
+    if (!best) return;
+    NSArray<NSDictionary *> *words=best[@"words"];
+    NSMutableString *sig=[NSMutableString stringWithFormat:@"%@:",best[@"key"]];
+    NSMutableArray<NSNumber *> *alphas=[NSMutableArray arrayWithCapacity:words.count];
+    for (NSDictionary *w in words) {
+        double st=[w[@"start"] doubleValue], en=[w[@"end"] doubleValue];
+        double p=now>=en ? 1.0 : (now<=st ? 0.0 : (now-st)/MAX(0.05, en-st));
+        NSInteger step=(NSInteger)llround(p*12.0);
+        [sig appendFormat:@"%ld,",(long)step];
+        [alphas addObject:@(0.42+0.58*(step/12.0))];
+    }
+    NSString *prev=objc_getAssociatedObject(active,&wordStateKey);
+    if ([prev isEqualToString:sig]) return;
+    objc_setAssociatedObject(active,&wordStateKey,sig,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSMutableAttributedString *painted=[baseline mutableCopy];
+    [painted addAttribute:NSForegroundColorAttributeName value:[UIColor colorWithWhite:1.0 alpha:0.42] range:srcRange];
+    for (NSUInteger i=0;i<words.count;i++) {
+        NSDictionary *w=words[i];
+        NSUInteger loc=srcRange.location+[w[@"loc"] unsignedIntegerValue];
+        NSUInteger len=[w[@"len"] unsignedIntegerValue];
+        if (loc>=NSMaxRange(srcRange) || !len) continue;
+        if (loc+len>NSMaxRange(srcRange)) len=NSMaxRange(srcRange)-loc;
+        [painted addAttribute:NSForegroundColorAttributeName value:[UIColor colorWithWhite:1.0 alpha:alphas[i].doubleValue] range:NSMakeRange(loc,len)];
+    }
+    inWordPaint=YES;
+    active.attributedText=painted;
+    inWordPaint=NO;
+}
 // Music assigns the selected label after attaching it to the row.
 // Render using the selected label's own attributedText so its bright white highlight styling is preserved.
 %group NativeController
 %hook JTNativeController
 - (void)displayLinkFired:(CADisplayLink *)link {
     %orig;
-    if (!tracks || (!tracks.translations.count && !tracks.readings.count)) return;
+    if (!tracks) return;
+    BOOL hasWordSync=tracks.wordCount>0;
+    BOOL hasExtraTracks=tracks.translations.count>0 || tracks.readings.count>0;
+    if (!hasWordSync && !hasExtraTracks) return;
     UIView *host=[(UIViewController *)self viewIfLoaded];
     if (!host) return;
     LRCPanel *panel=nil;
     for (UIView *v in host.subviews) {
         if (v.tag==786318 && [v isKindOfClass:LRCPanel.class]) { panel=(LRCPanel *)v; break; }
     }
-    if (!panel || (!panel.hasTranslation && !panel.hasReading)) return;
+    BOOL showExtra=panel && (panel.hasTranslation || panel.hasReading);
+    if (!showExtra && !hasWordSync) return;
     for (UIView *scroll in host.subviews) {
         if (![scroll isKindOfClass:UIScrollView.class]) continue;
         for (UIView *row in scroll.subviews) {
@@ -479,17 +554,21 @@ static void fitNativeLabel(UIView *row) {
             if (!active || ![active isKindOfClass:UILabel.class]) continue;
             UILabel *normal=[row accessibilityLyricLabel];
             if (!normal || active==normal) continue;
-            NSAttributedString *target=objc_getAssociatedObject(normal,&renderedKey);
-            if (!target) continue;
-            if (![active.text isEqualToString:target.string]) {
-                [panel bindRow:row];
+            if (showExtra) {
+                NSAttributedString *target=objc_getAssociatedObject(normal,&renderedKey);
+                if (target) {
+                    if (![active.text isEqualToString:target.string]) {
+                        [panel bindRow:row];
+                    }
+                    CGFloat needed=MAX(normal.bounds.size.height, requiredHeight(active, active.bounds.size.width));
+                    if (active.bounds.size.height+0.5<needed) {
+                        CGRect f=active.frame;
+                        f.size.height=needed;
+                        active.frame=f;
+                    }
+                }
             }
-            CGFloat needed=MAX(normal.bounds.size.height, requiredHeight(active, active.bounds.size.width));
-            if (active.bounds.size.height+0.5<needed) {
-                CGRect f=active.frame;
-                f.size.height=needed;
-                active.frame=f;
-            }
+            if (hasWordSync) paintWordProgress(active, normal, tracks);
         }
     }
 }
@@ -525,6 +604,7 @@ static void fitNativeLabel(UIView *row) {
     %orig(font);
 }
 - (void)setAttributedText:(NSAttributedString *)text {
+    if (inWordPaint) { %orig(text); return; }
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
@@ -533,6 +613,8 @@ static void fitNativeLabel(UIView *row) {
         } else if (text.length && ![text.string isEqualToString:rendered.string]) {
             objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self,&sourceRangeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
     %orig(text);
@@ -563,7 +645,7 @@ static void fitNativeLabel(UIView *row) {
             tracks=nil; [CaptionClient.shared cancel];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
-                event([NSString stringWithFormat:@"lines=%lu translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
+                event([NSString stringWithFormat:@"lines=%lu words=%lu timing=%@ translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.wordCount,r.timing.length ? r.timing : @"none",(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{

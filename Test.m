@@ -25,6 +25,10 @@ int main(void) { @autoreleasepool {
     NSString *k=[r at:2][@"key"];
     NSCAssert([r.translations[k] isEqual:@"星光"] && [r.readings[k] isEqual:@"hoshi"],@"tracks");
     NSCAssert(![[LRCTracks alloc] initWithData:[@"<bad>" dataUsingEncoding:4]],@"malformed");
+    NSString *wordXml=@"<tt xmlns:itunes='urn:test' itunes:timing='Word'><body><p itunes:key='W1' begin='1s' end='3s'><span begin='1s' end='1.8s'>Hel</span><span begin='1.8s' end='2.4s'>lo</span> <span begin='2.5s' end='3s'>world</span></p></body></tt>";
+    LRCTracks *wr=[[LRCTracks alloc] initWithData:[wordXml dataUsingEncoding:NSUTF8StringEncoding]];
+    NSArray *ws=wr.lines.firstObject[@"words"];
+    NSCAssert([wr.timing isEqual:@"Word"] && wr.wordCount==3 && ws.count==3 && [ws[0][@"loc"] integerValue]==0 && [ws[0][@"len"] integerValue]==3 && [ws[2][@"loc"] integerValue]==6 && [ws[2][@"len"] integerValue]==5,@"word timing");
     NSCAssert([[CaptionClient endpoint:@"https://example.org"].path isEqual:@"/v1/chat/completions"],@"normalize");
     NSCAssert(![CaptionClient endpoint:@"http://example.org"],@"HTTPS only");
     NSDictionary *reply=@{@"choices":@[@{@"message":@{@"content":@"{\"0\":{\"translation\":\"星\",\"reading\":\"hoshi\"}}"}}]};

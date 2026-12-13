@@ -318,19 +318,29 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         if (!host.window) return;
         NSInteger retained=0,clipped=0,overlap=0;
         CGFloat lastBottom=0;
-        for (UIView *scroll in host.subviews) for (UIView *row in scroll.subviews) {
-            if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
-            UILabel *label=[row accessibilityLyricLabel];
-            UILabel *sel=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
-            if ([sel isKindOfClass:UILabel.class] && sel!=label) {
-                event([NSString stringWithFormat:@"selected frame=%@ source=%lu drawn=%lu alpha=%.1f normal=%.1f",NSStringFromCGRect(sel.frame),(unsigned long)sourceLabel(label).length,(unsigned long)sel.text.length,sel.alpha,label.alpha]);
-            }
-            NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
-            if (rendered && [rendered.string isEqual:label.text]) {
-                retained++;
-                if (CGRectGetMinY(row.frame)<lastBottom-3) overlap++;
-                lastBottom=CGRectGetMinY(row.frame)+label.bounds.size.height*0.92;
-                if ([label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height>label.bounds.size.height+2) clipped++;
+        for (UIView *scroll in host.subviews) {
+            if (![scroll isKindOfClass:UIScrollView.class]) continue;
+            NSArray *rows=[scroll.subviews sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                return [@(CGRectGetMinY(a.frame)) compare:@(CGRectGetMinY(b.frame))];
+            }];
+            lastBottom=0;
+            for (UIView *row in rows) {
+                if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
+                UILabel *label=[row accessibilityLyricLabel];
+                UILabel *sel=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
+                if ([sel isKindOfClass:UILabel.class] && sel!=label) {
+                    UIColor *fg=sel.attributedText.length ? [sel.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL] : sel.textColor;
+                    CGFloat w=0,a=-1;
+                    if (fg && ![fg getWhite:&w alpha:&a]) { CGFloat r=0,g=0,b=0; if ([fg getRed:&r green:&g blue:&b alpha:&a]) w=(r+g+b)/3.0; }
+                    event([NSString stringWithFormat:@"selected frame=%@ source=%lu drawn=%lu alpha=%.1f normal=%.1f fg=%.2f/%.2f",NSStringFromCGRect(sel.frame),(unsigned long)sourceLabel(label).length,(unsigned long)sel.text.length,sel.alpha,label.alpha,w,a]);
+                }
+                NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
+                if (rendered && [rendered.string isEqual:label.text]) {
+                    retained++;
+                    if (lastBottom>0 && CGRectGetMinY(row.frame)<lastBottom-3) overlap++;
+                    lastBottom=CGRectGetMinY(row.frame)+label.bounds.size.height*0.92;
+                    if ([label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height>label.bounds.size.height+2) clipped++;
+                }
             }
         }
         event([NSString stringWithFormat:@"retained=%ld clipped=%ld overlap=%ld",(long)retained,(long)clipped,(long)overlap]);
@@ -374,17 +384,23 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     NSAttributedString *display=objc_getAssociatedObject(label,&renderedKey);
     UILabel *selected=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
     BOOL hasSelected=selected && selected!=label && [selected isKindOfClass:UILabel.class];
-    if (display && [display.string isEqual:label.text] && !hasSelected) return;
+    NSAttributedString *selDisplay=hasSelected ? objc_getAssociatedObject(selected,&renderedKey) : nil;
+    BOOL labelReady=display && [display.string isEqualToString:label.text];
+    BOOL selectedReady=!hasSelected || !selected.text.length || (selDisplay && [selDisplay.string isEqualToString:selected.text] && (!display || [selected.text isEqualToString:display.string]));
+    if (labelReady && selectedReady) return;
     NSString *text=normalized(sourceLabel(label).string);
     NSString *key=_keyByText[text];
     if (!key) return;
     NSString *t=self.hasTranslation ? _model.translations[key] : nil;
     NSString *r=self.hasReading ? _model.readings[key] : nil;
     if (t.length || r.length) {
-        if (!display || ![display.string isEqual:label.text]) renderLabel(label,t,r,_hideSource,_largeReading);
-        if (hasSelected && selected.text.length && !objc_getAssociatedObject(selected,&renderedKey) && [normalized(selected.text) isEqual:text]) {
-            renderLabel(selected,t,r,_hideSource,_largeReading);
-            event(@"selected text bound");
+        if (!labelReady) renderLabel(label,t,r,_hideSource,_largeReading);
+        if (hasSelected && selected.text.length && !selectedReady) {
+            NSString *selNorm=normalized(sourceLabel(selected).string);
+            if ([selNorm isEqualToString:text]) {
+                renderLabel(selected,t,r,_hideSource,_largeReading);
+                event(@"selected text bound");
+            }
         }
     }
 }
@@ -442,12 +458,19 @@ static void fitNativeLabel(UIView *row) {
     }
 }
 // Music assigns the selected label after attaching it to the row.
+// Render using the selected label's own attributedText so its bright white highlight styling is preserved.
 %group NativeController
 %hook JTNativeController
 - (void)displayLinkFired:(CADisplayLink *)link {
     %orig;
     if (!tracks || (!tracks.translations.count && !tracks.readings.count)) return;
     UIView *host=[(UIViewController *)self viewIfLoaded];
+    if (!host) return;
+    LRCPanel *panel=nil;
+    for (UIView *v in host.subviews) {
+        if (v.tag==786318 && [v isKindOfClass:LRCPanel.class]) { panel=(LRCPanel *)v; break; }
+    }
+    if (!panel || (!panel.hasTranslation && !panel.hasReading)) return;
     for (UIView *scroll in host.subviews) {
         if (![scroll isKindOfClass:UIScrollView.class]) continue;
         for (UIView *row in scroll.subviews) {
@@ -459,15 +482,12 @@ static void fitNativeLabel(UIView *row) {
             NSAttributedString *target=objc_getAssociatedObject(normal,&renderedKey);
             if (!target) continue;
             if (![active.text isEqualToString:target.string]) {
-                NSAttributedString *original=objc_getAssociatedObject(normal,&baseKey);
-                if (!original.length || ![normalized(active.text) isEqual:normalized(original.string)]) continue;
-                objc_setAssociatedObject(active,&baseKey,active.attributedText,OBJC_ASSOCIATION_COPY_NONATOMIC);
-                objc_setAssociatedObject(active,&renderedKey,target,OBJC_ASSOCIATION_COPY_NONATOMIC);
-                active.attributedText=target;
+                [panel bindRow:row];
             }
-            if (active.bounds.size.height+0.5<normal.bounds.size.height) {
+            CGFloat needed=MAX(normal.bounds.size.height, requiredHeight(active, active.bounds.size.width));
+            if (active.bounds.size.height+0.5<needed) {
                 CGRect f=active.frame;
-                f.size.height=normal.bounds.size.height;
+                f.size.height=needed;
                 active.frame=f;
             }
         }
@@ -525,6 +545,8 @@ static void fitNativeLabel(UIView *row) {
             if (![self.attributedText.string isEqual:rendered.string]) self.attributedText=rendered;
             return;
         }
+        objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig(text);
 }

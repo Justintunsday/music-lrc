@@ -66,7 +66,7 @@ static void includeNative(id info,LRCTracks *r) {
 static char baseKey, renderedKey;
 static NSAttributedString *sourceLabel(UILabel *label) {
     NSAttributedString *old=objc_getAssociatedObject(label,&renderedKey);
-    if (old && [old isEqualToAttributedString:label.attributedText]) return objc_getAssociatedObject(label,&baseKey);
+    if (old && [old.string isEqualToString:label.attributedText.string]) return objc_getAssociatedObject(label,&baseKey);
     return label.attributedText;
 }
 static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,BOOL hide,BOOL large) {
@@ -95,8 +95,8 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     append(translation,hide && !reading.length);
     if ([out isEqualToAttributedString:label.attributedText]) return NO;
     objc_setAssociatedObject(label,&baseKey,active ? base : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(label,&renderedKey,active ? out : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     label.attributedText=out;
-    objc_setAssociatedObject(label,&renderedKey,active ? label.attributedText : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     [label invalidateIntrinsicContentSize];
     return YES;
 }
@@ -220,6 +220,30 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             }];
         }]];
     }
+    if (!on && [NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"].length && self.model.lines.count) {
+        UIAction *once=[UIAction actionWithTitle:@"仅翻译这首歌" image:[UIImage systemImageNamed:@"music.note"] identifier:nil handler:^(UIAction *a){
+            LRCPanel *p=w;
+            LRCTracks *snapshot=p.model;
+            NSString *host=[NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"]].host;
+            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"仅翻译这首歌？" message:[NSString stringWithFormat:@"本曲歌词将发送至 %@，可能产生费用。不会开启自动翻译。",host] preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"翻译" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act){
+                if (!snapshot || snapshot!=tracks || snapshot!=p.model) return;
+                p.translated=YES;
+                [CaptionClient.shared translateOnce:snapshot completion:^(NSString *result){
+                    if (snapshot!=tracks) return;
+                    p.status=result; [p configure];
+                }];
+            }]];
+            [[p presenter] presentViewController:alert animated:YES completion:nil];
+        }];
+        [options addObject:once];
+        if (self.status) {
+            UIAction *progress=[UIAction actionWithTitle:self.status image:nil identifier:nil handler:^(UIAction *a){}];
+            progress.attributes=UIMenuElementAttributesDisabled;
+            [options addObject:progress];
+        }
+    }
     if (on) {
         UIAction *retry=[UIAction actionWithTitle:self.status ?: @"重新请求" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *a){ [w generate]; }];
         [options addObject:retry];
@@ -282,6 +306,19 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             [host setNeedsLayout]; [host layoutIfNeeded];
         }];
     }
+    if (changed) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        NSInteger retained=0,clipped=0;
+        for (UIView *scroll in host.subviews) for (UIView *row in scroll.subviews) {
+            if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
+            UILabel *label=[row accessibilityLyricLabel];
+            NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
+            if (rendered && [rendered.string isEqual:label.text]) {
+                retained++;
+                if ([label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height>label.bounds.size.height+2) clipped++;
+            }
+        }
+        event([NSString stringWithFormat:@"retained=%ld clipped=%ld",(long)retained,(long)clipped]);
+    });
     event([NSString stringWithFormat:@"native rows=%ld matched=%ld updated=%ld",(long)count,(long)matched,(long)changed]);
 }
 - (void)catalog {
@@ -342,6 +379,24 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     [self configure]; [self generate];
 }
 @end
+// Music reapplies the original styled text when its layout width or focus changes.
+// Only labels bound by applyNative carry a rendered value.
+%hook UILabel
+- (void)setAttributedText:(NSAttributedString *)text {
+    NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
+    if (rendered) {
+        NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
+        if ([text.string isEqualToString:base.string]) {
+            text=rendered;
+        } else if (![text.string isEqualToString:rendered.string]) {
+            objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    %orig(text);
+}
+%end
+
 %group XML
 %hook MSVLyricsTTMLParser
 - (id)initWithTTMLData:(NSData *)data {

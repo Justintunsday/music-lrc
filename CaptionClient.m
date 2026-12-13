@@ -109,10 +109,14 @@
 }
 - (void)cancel { serial++; [_task cancel]; _task=nil; }
 - (void)generate:(LRCTracks *)r completion:(void (^)(NSString *))done {
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
+    [self translateOnce:r completion:done];
+}
+- (void)translateOnce:(LRCTracks *)r completion:(void (^)(NSString *))done {
     [self cancel];
     NSInteger token=serial;
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    if (![defaults boolForKey:@"JTCaption.consent"] || !r.lines.count) return;
+    if (!r.lines.count) return;
     NSURL *url=[CaptionClient endpoint:[defaults stringForKey:@"JTCaption.url"] ?: @""];
     NSString *model=[defaults stringForKey:@"JTCaption.model"];
     NSString *lang=[defaults stringForKey:@"JTCaption.language"] ?: @"简体中文";
@@ -168,4 +172,3 @@
     [_task resume];
 }
 @end
-

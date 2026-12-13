@@ -33,8 +33,10 @@ final class JTCatalog: NSObject {
                     return
                 }
                 completion(Data(text.utf8), "MusicKit TTML")
+            } catch let error as MusicDataRequest.Error {
+                completion(nil, "MusicKit HTTP \(error.status)")
             } catch {
-                completion(nil, "MusicKit error \((error as NSError).code)")
+                completion(nil, "MusicKit \((error as NSError).domain) \((error as NSError).code)")
             }
         }
     }

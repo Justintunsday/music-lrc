@@ -316,17 +316,20 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     }
     if (changed) for (NSInteger delay=2;delay<=32;delay+=10) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         if (!host.window) return;
-        NSInteger retained=0,clipped=0;
+        NSInteger retained=0,clipped=0,overlap=0;
+        CGFloat lastBottom=0;
         for (UIView *scroll in host.subviews) for (UIView *row in scroll.subviews) {
             if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
             UILabel *label=[row accessibilityLyricLabel];
             NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
             if (rendered && [rendered.string isEqual:label.text]) {
                 retained++;
+                if (CGRectGetMinY(row.frame)<lastBottom-3) overlap++;
+                lastBottom=CGRectGetMinY(row.frame)+label.bounds.size.height*0.92;
                 if ([label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height>label.bounds.size.height+2) clipped++;
             }
         }
-        event([NSString stringWithFormat:@"retained=%ld clipped=%ld",(long)retained,(long)clipped]);
+        event([NSString stringWithFormat:@"retained=%ld clipped=%ld overlap=%ld",(long)retained,(long)clipped,(long)overlap]);
     });
     event([NSString stringWithFormat:@"native rows=%ld matched=%ld updated=%ld",(long)count,(long)matched,(long)changed]);
 }
@@ -409,16 +412,37 @@ static void bindNativeRow(UIView *row) {
         [(LRCPanel *)v bindRow:row]; return;
     }
 }
+static CGFloat requiredHeight(UILabel *label, CGFloat width) {
+    if (!label || width<1 || !objc_getAssociatedObject(label,&renderedKey)) return 0;
+    return ceil([label sizeThatFits:CGSizeMake(width,CGFLOAT_MAX)].height);
+}
+static void fitNativeLabel(UIView *row) {
+    if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) return;
+    UILabel *l=[row accessibilityLyricLabel];
+    if (![l isKindOfClass:UILabel.class] || !objc_getAssociatedObject(l,&renderedKey)) return;
+    CGFloat h=requiredHeight(l,l.bounds.size.width);
+    if (h<=l.bounds.size.height+0.5) return;
+    CGRect frame=l.frame;
+    frame.size.height=h;
+    l.frame=frame;
+}
 %group NativeRows
 %hook JTNativeRow
 - (CGSize)sizeThatFits:(CGSize)size {
     bindNativeRow((UIView *)self);
-    return %orig;
+    CGSize result=%orig;
+    UILabel *l=[(UIView *)self accessibilityLyricLabel];
+    if ([l isKindOfClass:UILabel.class]) {
+        CGFloat w=l.bounds.size.width>1 ? l.bounds.size.width : size.width;
+        result.height=MAX(result.height,requiredHeight(l,w));
+    }
+    return result;
 }
 - (void)layoutSubviews {
     bindNativeRow((UIView *)self);
     %orig;
     bindNativeRow((UIView *)self);
+    fitNativeLabel((UIView *)self);
 }
 %end
 %end
@@ -430,7 +454,7 @@ static void bindNativeRow(UIView *row) {
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
-        if ([text.string isEqualToString:base.string]) {
+        if ([text.string isEqualToString:base.string] || [text.string isEqualToString:rendered.string]) {
             text=rendered;
         } else if (text.length && ![text.string isEqualToString:rendered.string]) {
             objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -443,7 +467,7 @@ static void bindNativeRow(UIView *row) {
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered && text.length) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
-        if ([text isEqualToString:base.string]) {
+        if ([text isEqualToString:base.string] || [text isEqualToString:rendered.string]) {
             if (![self.attributedText.string isEqual:rendered.string]) self.attributedText=rendered;
             return;
         }

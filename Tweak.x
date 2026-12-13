@@ -321,6 +321,10 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         for (UIView *scroll in host.subviews) for (UIView *row in scroll.subviews) {
             if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
             UILabel *label=[row accessibilityLyricLabel];
+            UILabel *sel=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
+            if ([sel isKindOfClass:UILabel.class] && sel!=label) {
+                event([NSString stringWithFormat:@"selected frame=%@ source=%lu drawn=%lu alpha=%.1f normal=%.1f",NSStringFromCGRect(sel.frame),(unsigned long)sourceLabel(label).length,(unsigned long)sel.text.length,sel.alpha,label.alpha]);
+            }
             NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
             if (rendered && [rendered.string isEqual:label.text]) {
                 retained++;
@@ -368,13 +372,21 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     UILabel *label=[row accessibilityLyricLabel];
     if (![label isKindOfClass:UILabel.class] || !label.text.length) return;
     NSAttributedString *display=objc_getAssociatedObject(label,&renderedKey);
-    if (display && [display.string isEqual:label.text]) return;
+    UILabel *selected=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
+    BOOL hasSelected=selected && selected!=label && [selected isKindOfClass:UILabel.class];
+    if (display && [display.string isEqual:label.text] && !hasSelected) return;
     NSString *text=normalized(sourceLabel(label).string);
     NSString *key=_keyByText[text];
     if (!key) return;
     NSString *t=self.hasTranslation ? _model.translations[key] : nil;
     NSString *r=self.hasReading ? _model.readings[key] : nil;
-    if (t.length || r.length) renderLabel(label,t,r,_hideSource,_largeReading);
+    if (t.length || r.length) {
+        if (!display || ![display.string isEqual:label.text]) renderLabel(label,t,r,_hideSource,_largeReading);
+        if (hasSelected && selected.text.length && !objc_getAssociatedObject(selected,&renderedKey) && [normalized(selected.text) isEqual:text]) {
+            renderLabel(selected,t,r,_hideSource,_largeReading);
+            event(@"selected text bound");
+        }
+    }
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
@@ -420,11 +432,14 @@ static void fitNativeLabel(UIView *row) {
     if (![row respondsToSelector:@selector(accessibilityLyricLabel)]) return;
     UILabel *l=[row accessibilityLyricLabel];
     if (![l isKindOfClass:UILabel.class] || !objc_getAssociatedObject(l,&renderedKey)) return;
-    CGFloat h=requiredHeight(l,l.bounds.size.width);
-    if (h<=l.bounds.size.height+0.5) return;
-    CGRect frame=l.frame;
-    frame.size.height=h;
-    l.frame=frame;
+    UILabel *active=[row respondsToSelector:@selector(accessibilitySelectedLyricLabel)] ? [row accessibilitySelectedLyricLabel] : nil;
+    for (UILabel *target in active && active!=l && [active isKindOfClass:UILabel.class] ? @[l,active] : @[l]) {
+        CGFloat h=requiredHeight(target,target.bounds.size.width);
+        if (h<=target.bounds.size.height+0.5) continue;
+        CGRect frame=target.frame;
+        frame.size.height=h;
+        target.frame=frame;
+    }
 }
 %group NativeRows
 %hook JTNativeRow
@@ -450,6 +465,24 @@ static void fitNativeLabel(UIView *row) {
 // Music reapplies the original styled text when its layout width or focus changes.
 // Only labels bound by applyNative carry a rendered value.
 %hook UILabel
+- (void)setFont:(UIFont *)font {
+    NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
+    if (rendered && [rendered.string isEqual:self.text]) return;
+    %orig(font);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window || !tracks || !self.text.length || objc_getAssociatedObject(self,&renderedKey)) return;
+    UIView *parent=self.superview;
+    Class rowClass=NSClassFromString(@"MusicApplication.SyncedLyricsLineView");
+    for (NSInteger i=0;i<4 && parent;i++,parent=parent.superview) {
+        if ([parent isKindOfClass:rowClass]) {
+            bindNativeRow(parent);
+            fitNativeLabel(parent);
+            break;
+        }
+    }
+}
 - (void)setAttributedText:(NSAttributedString *)text {
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered) {

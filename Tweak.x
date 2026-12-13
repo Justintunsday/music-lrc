@@ -111,12 +111,24 @@ static void configureSizing(UILabel *label,BOOL enabled) {
         objc_setAssociatedObject(label,&sizingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
-static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,BOOL hide,BOOL large) {
+static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,NSString *reading,BOOL hide,BOOL large) {
     if (![label isKindOfClass:UILabel.class]) return NO;
     NSAttributedString *base=sourceLabel(label);
     if (!base.length) return NO;
     BOOL active=translation.length || reading.length;
     if (!active && !objc_getAssociatedObject(label,&baseKey)) return NO;
+    // Reused selected labels inherit the previous first run (the smaller reading).
+    // Restore only the source font, keeping the selected foreground and emphasis.
+    NSAttributedString *original=reference ? sourceLabel(reference) : nil;
+    if (original.length && [original.string isEqual:base.string]) {
+        UIFont *font=[original attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] ?: reference.font;
+        UIFont *current=[base attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] ?: label.font;
+        if (font && current.pointSize<font.pointSize-1) {
+            NSMutableAttributedString *fixed=[base mutableCopy];
+            [fixed addAttribute:NSFontAttributeName value:font range:NSMakeRange(0,fixed.length)];
+            base=fixed;
+        }
+    }
     configureSizing(label,active);
     NSMutableAttributedString *out=[NSMutableAttributedString new];
     void (^append)(NSString *,BOOL)=^(NSString *text,BOOL big) {
@@ -344,11 +356,11 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             NSString *t=key && self.hasTranslation ? _model.translations[key] : nil;
             NSString *r=key && self.hasReading ? _model.readings[key] : nil;
 
-            BOOL updated=renderLabel(label,t,r,_hideSource,_largeReading);
+            BOOL updated=renderLabel(label,nil,t,r,_hideSource,_largeReading);
             if ([row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) {
                 UILabel *selected=[row accessibilitySelectedLyricLabel];
                 if (selected!=label && [selected isKindOfClass:UILabel.class] && [normalized(sourceLabel(selected).string) isEqual:normalized(sourceLabel(label).string)])
-                    updated|=renderLabel(selected,t,r,_hideSource,_largeReading);
+                    updated|=renderLabel(selected,label,t,r,_hideSource,_largeReading);
             }
             if (updated) { [row setNeedsLayout]; changed++; }
         }
@@ -438,11 +450,11 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     NSString *t=self.hasTranslation ? _model.translations[key] : nil;
     NSString *r=self.hasReading ? _model.readings[key] : nil;
     if (t.length || r.length) {
-        if (!labelReady) renderLabel(label,t,r,_hideSource,_largeReading);
+        if (!labelReady) renderLabel(label,nil,t,r,_hideSource,_largeReading);
         if (hasSelected && selected.text.length && !selectedReady) {
             NSString *selNorm=normalized(sourceLabel(selected).string);
             if ([selNorm isEqualToString:text]) {
-                renderLabel(selected,t,r,_hideSource,_largeReading);
+                renderLabel(selected,label,t,r,_hideSource,_largeReading);
                 event(@"selected text bound");
             }
         }
@@ -619,7 +631,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             text=rendered;
         } else if (text.length && ![text.string isEqualToString:rendered.string]) {
             configureSizing(self,NO);
-        objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&sourceRangeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 

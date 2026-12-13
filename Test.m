@@ -1,4 +1,23 @@
 #import "CaptionClient.h"
+static int calls;
+@interface LocalReply : NSURLProtocol
+@end
+@implementation LocalReply
++ (BOOL)canInitWithRequest:(NSURLRequest *)req { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)req { return req; }
+- (void)stopLoading {}
+- (void)startLoading {
+    calls++;
+    NSCAssert([self.request.URL.host isEqual:@"mock.invalid"] && [self.request.HTTPMethod isEqual:@"POST"],@"wrong request");
+    NSDictionary *answer=@{@"0":@{@"translation":@"星光",@"reading":@"hoshi"}};
+    NSString *s=[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:answer options:0 error:nil] encoding:4];
+    NSDictionary *body=@{@"choices":@[@{@"message":@{@"content":s}}]};
+    NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    [self.client URLProtocol:self didLoadData:[NSJSONSerialization dataWithJSONObject:body options:0 error:nil]];
+    [self.client URLProtocolDidFinishLoading:self];
+}
+@end
 int main(void) { @autoreleasepool {
     NSString *xml=@"<tt xmlns:itunes='urn:test'><head><metadata><iTunesMetadata><translations><translation xml:lang='zh'><text for='L1'>星光</text></translation></translations><transliterations><transliteration xml:lang='ja-Latn'><text for='L1'><span>ho</span><span>shi</span></text></transliteration></transliterations></iTunesMetadata></metadata></head><body><p itunes:key='L1' begin='00:01.50' end='3s'>星</p><p begin='4200ms'>空</p></body></tt>";
     LRCTracks *r=[[LRCTracks alloc] initWithData:[xml dataUsingEncoding:NSUTF8StringEncoding]];
@@ -12,6 +31,29 @@ int main(void) { @autoreleasepool {
     NSData *data=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
     NSCAssert([CaptionClient decode:data count:1] && ![CaptionClient decode:data count:2],@"response validation");
     NSCAssert(![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"],@"opt in");
+    CaptionClient *client=CaptionClient.shared;
+    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.protocolClasses=@[LocalReply.class];
+    [client setValue:[NSURLSession sessionWithConfiguration:config delegate:client delegateQueue:NSOperationQueue.mainQueue] forKey:@"session"];
+    NSString *sample=@"<tt><body><p begin='1s'>星</p><p begin='2s'>星</p></body></tt>";
+    LRCTracks *track=[[LRCTracks alloc] initWithData:[sample dataUsingEncoding:4]];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d setObject:@"https://mock.invalid/v1" forKey:@"JTCaption.url"];
+    [d setObject:@"test" forKey:@"JTCaption.model"];
+    [client generate:track completion:^(NSString *s){ abort(); }];
+    NSCAssert(calls==0,@"disabled");
+    [track.translations setObject:@"原轨" forKey:@"jt-0"];
+    [d setBool:YES forKey:@"JTCaption.consent"];
+    [client generate:track completion:^(NSString *s){}];
+    NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:5];
+    while (!track.readings.count && limit.timeIntervalSinceNow>0)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    NSCAssert(calls==1 && [track.translations[@"jt-0"] isEqual:@"原轨"] && [track.translations[@"jt-1"] isEqual:@"星光"] && track.readings.count==2,@"merge");
+    [track.readings removeAllObjects];
+    [client generate:track completion:^(NSString *s){}];
+    NSCAssert(track.readings.count==2 && calls==1,@"cache");
+    [d removeObjectForKey:@"JTCaption.consent"];
     return 0;
 } }
+
 

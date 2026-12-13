@@ -6,5 +6,5 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = JTTrackCaption
 JTTrackCaption_FILES = Tweak.x Tracks.m CaptionClient.m Catalog.swift
 JTTrackCaption_CFLAGS = -fobjc-arc
-JTTrackCaption_FRAMEWORKS = Foundation UIKit Security MusicKit
+JTTrackCaption_FRAMEWORKS = Foundation UIKit QuartzCore Security MusicKit
 include $(THEOS_MAKE_PATH)/tweak.mk

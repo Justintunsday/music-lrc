@@ -166,13 +166,57 @@ static NSArray *project(NSDictionary *line,NSString *text) {
         }
         if (best) { pairs[@(i)]=best; [candidates removeObjectIdenticalTo:best]; }
     }
+    // Some editions split one native line across consecutive timed phrases.
+    NSMutableIndexSet *used=[NSMutableIndexSet indexSet];
+    for (NSDictionary *match in pairs.allValues) {
+        NSUInteger pos=[other.lines indexOfObjectIdenticalTo:match];
+        if (pos!=NSNotFound) [used addIndex:pos];
+    }
+    for (NSUInteger i=0;i<_lines.count;i++) {
+        if (pairs[@(i)]) continue;
+        NSDictionary *line=_lines[i];
+        NSString *target=foldLine(line[@"text"],nil);
+        if (!target.length) continue;
+        for (NSUInteger j=0;j<other.lines.count;j++) {
+            if (fabs([other.lines[j][@"start"] doubleValue]-[line[@"start"] doubleValue])>=2.5) continue;
+            NSMutableString *joined=[NSMutableString string];
+            NSMutableArray *segments=[NSMutableArray array], *keys=[NSMutableArray array];
+            for (NSUInteger n=j;n<MIN(j+4,other.lines.count);n++) {
+                if ([used containsIndex:n]) break;
+                NSDictionary *part=other.lines[n];
+                NSString *partKey=part[@"key"];
+                if (!partKey.length) break;
+                for (NSDictionary *word in part[@"words"]) {
+                    NSMutableDictionary *shifted=[word mutableCopy];
+                    shifted[@"loc"]=@(joined.length+[word[@"loc"] unsignedIntegerValue]);
+                    [segments addObject:shifted];
+                }
+                [joined appendString:part[@"text"]];
+                [keys addObject:partKey];
+                NSString *prefix=foldLine(joined,nil);
+                if (![target hasPrefix:prefix]) break;
+                if (n>j && [target isEqual:prefix]) {
+                    pairs[@(i)]=@{@"text":joined,@"words":segments,@"parts":keys};
+                    [used addIndexesInRange:NSMakeRange(j,n-j+1)];
+                    break;
+                }
+            }
+            if (pairs[@(i)]) break;
+        }
+    }
     // A single common chorus or unrelated edition must not select a file.
     if (pairs.count<MIN((NSUInteger)3,_lines.count) || pairs.count*2<_lines.count) return 0;
     for (NSNumber *idx in pairs) {
         NSDictionary *line=_lines[idx.unsignedIntegerValue], *extra=pairs[idx];
         NSString *k=line[@"key"], *from=extra[@"key"];
-        if (!_translations[k] && other.translations[from]) _translations[k]=other.translations[from];
-        if (!_readings[k] && other.readings[from]) _readings[k]=other.readings[from];
+        NSArray *parts=extra[@"parts"] ?: @[from];
+        NSMutableArray *translations=[NSMutableArray array], *readings=[NSMutableArray array];
+        for (NSString *part in parts) {
+            if (other.translations[part]) [translations addObject:other.translations[part]];
+            if (other.readings[part]) [readings addObject:other.readings[part]];
+        }
+        if (!_translations[k] && translations.count==parts.count) _translations[k]=[translations componentsJoinedByString:@" "];
+        if (!_readings[k] && readings.count==parts.count) _readings[k]=[readings componentsJoinedByString:@" "];
         if (line[@"words"] || !extra[@"words"]) continue;
         NSArray *words=project(extra,line[@"text"]);
         if (words.count) {

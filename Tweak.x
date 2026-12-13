@@ -85,7 +85,13 @@ static void includeNative(id info,LRCTracks *r) {
     }
 }
 static char baseKey, renderedKey, sourceRangeKey, wordStateKey;
-static BOOL inWordPaint;
+#import "WordSweep.h"
+static void resetSweep(UILabel *label) {
+    JTWordSweep *state=objc_getAssociatedObject(label,&wordStateKey);
+    if (!state) return;
+    if (label.layer.mask==state.mask) label.layer.mask=nil;
+    objc_setAssociatedObject(label,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static NSAttributedString *sourceLabel(UILabel *label) {
     NSAttributedString *old=objc_getAssociatedObject(label,&renderedKey);
     if (old && [old.string isEqualToString:label.attributedText.string]) return objc_getAssociatedObject(label,&baseKey);
@@ -121,7 +127,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     objc_setAssociatedObject(label,&baseKey,active ? base : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(label,&renderedKey,active ? out : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(label,&sourceRangeKey,active ? [NSValue valueWithRange:srcRange] : nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(label,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    resetSweep(label);
     label.attributedText=out;
     [label invalidateIntrinsicContentSize];
     return YES;
@@ -481,46 +487,33 @@ static void fitNativeLabel(UIView *row) {
     }
 }
 static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model) {
-    if (!model || !model.wordCount || active.alpha<0.05) return;
     double now=currentPlaybackTime();
-    if (now<0) return;
-    NSAttributedString *baseline=objc_getAssociatedObject(active,&renderedKey) ?: active.attributedText;
-    if (!baseline.length) return;
+    NSAttributedString *baseline=active.attributedText;
     NSValue *rangeVal=objc_getAssociatedObject(active,&sourceRangeKey);
-    NSRange srcRange=rangeVal ? rangeVal.rangeValue : NSMakeRange(0, baseline.length);
-    if (!srcRange.length || NSMaxRange(srcRange)>baseline.length) return;
-    NSString *source=[baseline.string substringWithRange:srcRange];
-    NSArray<NSDictionary *> *words=[model wordsForText:source time:now];
-    if (!words.count) return;
-    NSMutableString *sig=[NSMutableString stringWithFormat:@"%lu:%.3f:",(unsigned long)source.hash,[words.firstObject[@"start"] doubleValue]];
-    NSMutableArray<NSNumber *> *alphas=[NSMutableArray arrayWithCapacity:words.count];
-    for (NSDictionary *w in words) {
-        double st=[w[@"start"] doubleValue], en=[w[@"end"] doubleValue];
-        double p=now>=en ? 1.0 : (now<=st ? 0.0 : (now-st)/(en-st));
-        NSInteger step=(NSInteger)llround(p*12.0);
-        [sig appendFormat:@"%ld,",(long)step];
-        [alphas addObject:@(0.42+0.58*(step/12.0))];
+    NSRange srcRange=rangeVal ? rangeVal.rangeValue : NSMakeRange(0,baseline.length);
+    if (active.alpha<0.05 || now<0 || !srcRange.length || NSMaxRange(srcRange)>baseline.length) {
+        resetSweep(active);
+        return;
     }
-    NSString *prev=objc_getAssociatedObject(active,&wordStateKey);
-    if ([prev isEqualToString:sig]) return;
-    objc_setAssociatedObject(active,&wordStateKey,sig,OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSMutableAttributedString *painted=[baseline mutableCopy];
-
-    for (NSUInteger i=0;i<words.count;i++) {
-        NSDictionary *w=words[i];
-        NSUInteger loc=srcRange.location+[w[@"loc"] unsignedIntegerValue];
-        NSUInteger len=[w[@"len"] unsignedIntegerValue];
-        if (loc>=NSMaxRange(srcRange) || !len) continue;
-        if (loc+len>NSMaxRange(srcRange)) len=NSMaxRange(srcRange)-loc;
-        [painted addAttribute:NSForegroundColorAttributeName value:[UIColor colorWithWhite:1.0 alpha:alphas[i].doubleValue] range:NSMakeRange(loc,len)];
+    NSArray *words=[model wordsForText:[baseline.string substringWithRange:srcRange] time:now];
+    if (!words.count) { resetSweep(active); return; }
+    JTWordSweep *state=objc_getAssociatedObject(active,&wordStateKey);
+    if (active.layer.mask && active.layer.mask!=state.mask) { resetSweep(active); return; }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!state || !CGRectEqualToRect(state.mask.frame,active.bounds) || ![state.segments isEqual:words]) {
+        state=[[JTWordSweep alloc] initWithLabel:active source:srcRange words:words];
+        objc_setAssociatedObject(active,&wordStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    inWordPaint=YES;
-    @try { active.attributedText=painted; } @finally { inWordPaint=NO; }
+    [state advance:now];
+    if (active.layer.mask!=state.mask) active.layer.mask=state.mask;
+    [CATransaction commit];
+    if (!state) return;
     static CFTimeInterval lastReport;
     static NSUInteger paints;
     paints++;
     if (CACurrentMediaTime()-lastReport>5) {
-        event([NSString stringWithFormat:@"word paints=%lu segments=%lu rate=%.1f",(unsigned long)paints,(unsigned long)words.count,playbackRate]);
+        event([NSString stringWithFormat:@"sweep frames=%lu segments=%lu rate=%.1f",(unsigned long)paints,(unsigned long)words.count,playbackRate]);
         lastReport=CACurrentMediaTime(); paints=0;
     }
 }
@@ -565,6 +558,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
                 }
             }
             if (hasWordSync) paintWordProgress(active, normal, tracks);
+            else resetSweep(active);
         }
     }
 }
@@ -600,8 +594,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     %orig(font);
 }
 - (void)setAttributedText:(NSAttributedString *)text {
-    if (inWordPaint) { %orig(text); return; }
-    if (objc_getAssociatedObject(self,&wordStateKey)) objc_setAssociatedObject(self,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    resetSweep(self);
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
@@ -611,12 +604,13 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&sourceRangeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(self,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
         }
     }
     %orig(text);
 }
 - (void)setText:(NSString *)text {
+    resetSweep(self);
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered && text.length) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
@@ -627,6 +621,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
         objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    objc_setAssociatedObject(self,&sourceRangeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig(text);
 }
 %end

@@ -43,6 +43,10 @@ int main(void) { @autoreleasepool {
     NSArray *mapped=[native wordsForText:@"Hi, 猫!" time:2];
     NSCAssert([mapped.lastObject[@"loc"] intValue]==4 && ![native wordsForText:@"Hi 猫" time:20],@"native text projection and seek");
     NSCAssert(![native mergeSupplement:wr] && native.wordCount==2,@"reject unrelated content");
+    NSString *split=@"<tt><body><p begin='1s'><span begin='1s' end='2s'>Hi</span></p><p begin='2s'><span begin='2s' end='3s'>猫</span></p></body></tt>";
+    LRCTracks *fragments=[[LRCTracks alloc] initWithData:[split dataUsingEncoding:4]];
+    LRCTracks *combined=[[LRCTracks alloc] initWithData:[@"<tt><body><p begin='1s'>Hi, 猫</p></body></tt>" dataUsingEncoding:4]];
+    NSCAssert([combined mergeSupplement:fragments]==1 && combined.wordCount==2 && [combined.lines[0][@"words"][1][@"loc"] intValue]==4,@"split phrases");
     NSCAssert([[CaptionClient normalizedKey:@"  Bearer demo\n"] isEqual:@"demo"] && ![CaptionClient normalizedKey:@"a b"],@"key formatting");
     CaptionClient *client=CaptionClient.shared;
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;

@@ -441,6 +441,40 @@ static void fitNativeLabel(UIView *row) {
         target.frame=frame;
     }
 }
+// Music assigns the selected label after attaching it to the row.
+%group NativeController
+%hook JTNativeController
+- (void)displayLinkFired:(CADisplayLink *)link {
+    %orig;
+    if (!tracks || (!tracks.translations.count && !tracks.readings.count)) return;
+    UIView *host=[(UIViewController *)self viewIfLoaded];
+    for (UIView *scroll in host.subviews) {
+        if (![scroll isKindOfClass:UIScrollView.class]) continue;
+        for (UIView *row in scroll.subviews) {
+            if (![row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) continue;
+            UILabel *active=[row accessibilitySelectedLyricLabel];
+            if (!active || ![active isKindOfClass:UILabel.class]) continue;
+            UILabel *normal=[row accessibilityLyricLabel];
+            if (!normal || active==normal) continue;
+            NSAttributedString *target=objc_getAssociatedObject(normal,&renderedKey);
+            if (!target) continue;
+            if (![active.text isEqualToString:target.string]) {
+                NSAttributedString *original=objc_getAssociatedObject(normal,&baseKey);
+                if (!original.length || ![normalized(active.text) isEqual:normalized(original.string)]) continue;
+                objc_setAssociatedObject(active,&baseKey,active.attributedText,OBJC_ASSOCIATION_COPY_NONATOMIC);
+                objc_setAssociatedObject(active,&renderedKey,target,OBJC_ASSOCIATION_COPY_NONATOMIC);
+                active.attributedText=target;
+            }
+            if (active.bounds.size.height+0.5<normal.bounds.size.height) {
+                CGRect f=active.frame;
+                f.size.height=normal.bounds.size.height;
+                active.frame=f;
+            }
+        }
+    }
+}
+%end
+%end
 %group NativeRows
 %hook JTNativeRow
 - (CGSize)sizeThatFits:(CGSize)size {
@@ -469,19 +503,6 @@ static void fitNativeLabel(UIView *row) {
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered && [rendered.string isEqual:self.text]) return;
     %orig(font);
-}
-- (void)didMoveToWindow {
-    %orig;
-    if (!self.window || !tracks || !self.text.length || objc_getAssociatedObject(self,&renderedKey)) return;
-    UIView *parent=self.superview;
-    Class rowClass=NSClassFromString(@"MusicApplication.SyncedLyricsLineView");
-    for (NSInteger i=0;i<4 && parent;i++,parent=parent.superview) {
-        if ([parent isKindOfClass:rowClass]) {
-            bindNativeRow(parent);
-            fitNativeLabel(parent);
-            break;
-        }
-    }
 }
 - (void)setAttributedText:(NSAttributedString *)text {
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
@@ -558,6 +579,11 @@ static void fitNativeLabel(UIView *row) {
             [prefs setBool:YES forKey:@"JTCaption.nativeRows1"];
         }
         %init;
+        Class controller=NSClassFromString(@"MusicApplication.SyncedLyricsViewController");
+        if (controller && [controller instancesRespondToSelector:NSSelectorFromString(@"displayLinkFired:")]) {
+            %init(NativeController, JTNativeController=controller);
+            event(@"native display link enabled");
+        }
         Class row=NSClassFromString(@"MusicApplication.SyncedLyricsLineView");
         if (row && [row instancesRespondToSelector:@selector(accessibilityLyricLabel)]) {
             %init(NativeRows, JTNativeRow=row);

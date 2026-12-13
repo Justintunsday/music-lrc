@@ -1,10 +1,30 @@
 #import <UIKit/UIKit.h>
-#import <MediaPlayer/MediaPlayer.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 #import "Tracks.h"
 
 static LRCTracks *tracks;
+static void event(NSString *message);
 static NSUInteger generation;
+typedef void (*LRCGetInfo)(dispatch_queue_t,void (^)(NSDictionary *));
+static LRCGetInfo getInfo;
+static double elapsed;
+static NSString *item;
+static CFAbsoluteTime parsed;
+static void refreshTime(void) {
+    if (!getInfo) return;
+    getInfo(dispatch_get_main_queue(), ^(NSDictionary *info){
+        NSString *identifier=[info[@"kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] description] ?: info[@"kMRMediaRemoteNowPlayingInfoTitle"];
+        if (identifier && ![item isEqual:identifier]) {
+            if (item && CFAbsoluteTimeGetCurrent()-parsed>2) { ++generation; tracks=nil; }
+            item=[identifier copy];
+            event(@"now playing item changed");
+        }
+        NSDate *date=info[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
+        double offset=[date isKindOfClass:NSDate.class] ? -date.timeIntervalSinceNow : 0;
+        elapsed=[info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] doubleValue]+offset*[info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+    });
+}
 static void event(NSString *message) {
     NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"MusicLRC.log"];
     @synchronized ([LRCTracks class]) {
@@ -31,7 +51,7 @@ static void event(NSString *message) {
     return b;
 }
 - (void)toggle:(UIButton *)b {
-    b.selected=!b.selected;
+    b.selected=!b.selected; b.backgroundColor=b.selected ? [UIColor colorWithWhite:1 alpha:0.24] : UIColor.clearColor;
     event([NSString stringWithFormat:@"toggle %@ %d",b.currentTitle,b.selected]);
     [self update];
 }
@@ -39,7 +59,7 @@ static void event(NSString *message) {
     if (!_translation.selected && !_reading.selected) { _caption.hidden=YES; return; }
     _caption.hidden=NO;
     if (!tracks.lines.count) { _caption.text=@"等待同步歌词"; return; }
-    NSDictionary *line=[tracks at:MPMusicPlayerController.systemMusicPlayer.currentPlaybackTime];
+    NSDictionary *line=[tracks at:elapsed];
     NSString *k=line[@"key"] ?: @"";
     NSMutableArray *parts=[NSMutableArray array];
     if (_reading.selected) {
@@ -57,7 +77,7 @@ static void event(NSString *message) {
     [_timer invalidate]; _timer=nil;
     if (self.window) {
         __weak LRCPanel *weakSelf=self;
-        _timer=[NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t){ [weakSelf update]; }];
+        _timer=[NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t){ refreshTime(); [weakSelf update]; }];
     }
 }
 - (instancetype)init {
@@ -89,7 +109,7 @@ static void event(NSString *message) {
     if (result && [data isKindOfClass:NSData.class]) {
         NSData *copy=[data copy];
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSUInteger rev=++generation;
+            parsed=CFAbsoluteTimeGetCurrent(); NSUInteger rev=++generation;
             tracks=nil;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
@@ -115,7 +135,7 @@ static void event(NSString *message) {
     [NSLayoutConstraint activateConstraints:@[
         [panel.centerXAnchor constraintEqualToAnchor:v.centerXAnchor],
         [panel.widthAnchor constraintEqualToAnchor:v.widthAnchor multiplier:0.88],
-        [panel.bottomAnchor constraintEqualToAnchor:v.safeAreaLayoutGuide.bottomAnchor constant:-8]]];
+        [panel.bottomAnchor constraintEqualToAnchor:v.safeAreaLayoutGuide.bottomAnchor constant:-65]]];
     event([@"panel " stringByAppendingString:name]);
 }
 %end
@@ -128,12 +148,7 @@ static void event(NSString *message) {
             %init(XML);
             event(@"loaded parser enabled");
         } else event(@"parser unavailable");
-        dispatch_async(dispatch_get_main_queue(), ^{
-            MPMusicPlayerController *player=MPMusicPlayerController.systemMusicPlayer;
-            [player beginGeneratingPlaybackNotifications];
-            [NSNotificationCenter.defaultCenter addObserverForName:MPMusicPlayerControllerNowPlayingItemDidChangeNotification object:player queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
-                ++generation; tracks=nil; event(@"item changed");
-            }];
-        });
+        getInfo=(LRCGetInfo)dlsym(RTLD_DEFAULT,"MRMediaRemoteGetNowPlayingInfo");
+        event(getInfo ? @"async clock enabled" : @"clock missing");
     }
 }

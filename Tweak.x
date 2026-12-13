@@ -93,7 +93,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         [out appendAttributedString:base];
     }
     append(translation,hide && !reading.length);
-    if ([out isEqualToAttributedString:label.attributedText]) return NO;
+    if ([out.string isEqualToString:label.text] && [out isEqualToAttributedString:label.attributedText]) return NO;
     objc_setAssociatedObject(label,&baseKey,active ? base : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(label,&renderedKey,active ? out : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
     label.attributedText=out;
@@ -104,6 +104,9 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
 @property(nonatomic,copy) NSString *status;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,weak) LRCTracks *attempted;
+@property(nonatomic,strong) NSHashTable<UILabel *> *boundLabels;
+@property(nonatomic) CFTimeInterval lastBind;
+@property(nonatomic) NSInteger rebinds;
 @property(nonatomic,strong) LRCTracks *model;
 
 @property(nonatomic) BOOL translated, roman, hideSource, largeReading;
@@ -260,6 +263,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     self.backgroundColor=[UIColor colorWithWhite:1 alpha:show ? 0.94 : 0.19];
     self.tintColor=show ? UIColor.blackColor : UIColor.whiteColor;
     self.accessibilityValue=show ? @"已开启" : @"未开启";
+    _rebinds=0;
     [self applyNative];
 }
 - (void)applyNative {
@@ -271,6 +275,8 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         if (!index[norm]) index[norm]=[NSMutableArray array];
         [index[norm] addObject:line[@"key"]];
     }
+    _lastBind=CACurrentMediaTime();
+    _boundLabels=[NSHashTable weakObjectsHashTable];
     NSInteger count=0,matched=0,changed=0;
     for (UIView *scroll in host.subviews) {
         if (![scroll isKindOfClass:UIScrollView.class]) continue;
@@ -287,6 +293,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             if (key) { matched++; [keys removeObjectAtIndex:0]; }
             NSString *t=key && self.hasTranslation ? _model.translations[key] : nil;
             NSString *r=key && self.hasReading ? _model.readings[key] : nil;
+            if (t.length || r.length) [_boundLabels addObject:label];
             BOOL updated=renderLabel(label,t,r,_hideSource,_largeReading);
             if ([row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) {
                 UILabel *selected=[row accessibilitySelectedLyricLabel];
@@ -349,6 +356,17 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
 - (void)update {
     if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; }
     [self catalog];
+    if ((!self.hasTranslation && !self.hasReading) || !_model || CACurrentMediaTime()-_lastBind<0.6 || !self.window) return;
+    BOOL lost=!_boundLabels.count;
+    for (UILabel *l in _boundLabels) {
+        NSAttributedString *stored=objc_getAssociatedObject(l,&renderedKey);
+        if (!l.window || !stored || ![stored.string isEqual:l.text]) { lost=YES; break; }
+    }
+    if (!lost) { _rebinds=0; return; }
+    if (_rebinds>=3 && CACurrentMediaTime()-_lastBind<8) return;
+    _rebinds++;
+    event([NSString stringWithFormat:@"layout refresh bound=%lu",(unsigned long)_boundLabels.count]);
+    [self applyNative];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];

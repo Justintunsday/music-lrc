@@ -1,0 +1,103 @@
+$s11MusicCoreUI34SyncedLyricsViewControllerDelegateP
+$s16MusicApplication38NowPlayingLyricsViewControllerDelegateP
+LyricsActionContext
+LyricsBackgroundView
+LyricsLine
+LyricsLoader
+LyricsLoader: %p loadLyrics(for:completion:) didn't load lyrics [no lyrics found] lyrics.hasStoreLyrics=%{bool}u lyrics.text=%{public}@ song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: %p loadLyrics(for:completion:) didn't load store lyrics [not supported by subscription] subscriptionStatus=%{public}@ subscriptionStatus.capabilities.contains(.catalogLyricsViewing)=%{bool}u song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: %p loadLyrics(for:completion:) returned without loading lyrics [MPModelLyrics was nil] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: loadLyrics(for:completion:) didn't complete store lyrics request [self was nil] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: loadLyrics(for:completion:) failed to handle error on store lyrics request [failed to convert Error? to NSError] error.localizedDescription=%{public}@ song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: loadLyrics(for:completion:) failed to handle error on store lyrics request [unexpected error domain or code] standardError.code=%d standardError.domain=%{public}@ song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: loadLyrics(for:completion:) unexpected error on store lyrics request [found error other than .explicitContentRestricted] errorCode=%d song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [MPModelLyrics was nil] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [bag is nil] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [can't support store lyrics] lyrics.hasStoreLyrics=%{bool}u allowsSubscriptionContent=%{bool}u song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [no lyrics found] lyrics.hasLibraryLyrics=%{bool}u lyrics.hasStoreLyrics=%{bool}u song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [no lyrics keys in bag] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [no musicSubscription key in bag] song.title=%{public}@ song.identifiers=%{public}@
+LyricsLoader: supportsLyrics=%{bool}u [not supported by subscription] subscriptionCapabilities.contains(.catalogLyricsViewing)=%{bool}u song.title=%{public}@ song.identifiers=%{public}@
+LyricsMode
+LyricsModeData
+LyricsSelectionManager
+LyricsSelectionViewController
+LyricsSharingActivityViewController
+LyricsSharingAnimationController
+LyricsSharingTransitionView
+LyricsSnippetData
+LyricsType
+LyricsURLActivityItemProvider
+MusicApplication.StaticLyricsViewController
+MusicApplication.SyncedLyricsLineView
+MusicApplication/StaticLyricsViewController.swift
+MusicApplication/SyncedLyricsLineView.swift
+MusicCoreUI.new_SyncedLyricsLineView
+MusicCoreUI/SyncedLyricsLineView+Instrumental.swift
+MusicCoreUI/SyncedLyricsLineView+Text.swift
+MusicCoreUI/new_SyncedLyricsLineView.swift
+MusicNowPlayingLyricsViewController
+NowPlayingLyricsViewController
+NowPlayingLyricsViewController: UIScene.didActivateNotification received, lyrics request for this song already in progress
+NowPlayingLyricsViewController: UIScene.didActivateNotification received, making new lyrics request
+NowPlayingLyricsViewController: app is backgrounded, not making lyrics request
+NowPlayingLyricsViewControllerDelegate
+SaySo13MSVLyricsLineCG
+So13MSVLyricsLineC
+So13MSVLyricsLineCSg
+So17MSVLyricsSongInfoC
+So17MSVLyricsSongInfoCSg
+So33MPStoreLyricsSnippetURLComponentsC
+StaticLyricsViewController
+SyncedLyricsLineView
+SyncedLyricsViewController
+SyncedLyricsViewControllerDelegate
+_MPModelPropertyLyricsHasLibraryLyrics
+_MPModelPropertyLyricsHasStoreLyrics
+_MPModelPropertyLyricsHasTimeSyncedLyrics
+_MPModelPropertyLyricsText
+_MPStoreLyricsRequestErrorDomain
+_OBJC_CLASS_$_MPStoreLyricsRequest
+_OBJC_CLASS_$_MPStoreLyricsSnippetURLComponents
+_OBJC_CLASS_$_MSVLyricsLine
+_OBJC_CLASS_$_MSVLyricsSection
+_OBJC_CLASS_$_MSVLyricsSongInfo
+_OBJC_CLASS_$_MSVLyricsSongWriter
+_OBJC_CLASS_$_MSVLyricsTTMLParser
+_TtC11MusicCoreUI24new_SyncedLyricsLineView
+_TtC11MusicCoreUI30new_SyncedLyricsViewController
+_TtC16MusicApplication20SyncedLyricsLineView
+_TtC16MusicApplication26StaticLyricsViewController
+_TtC16MusicApplication26SyncedLyricsViewController
+_TtCC11MusicCoreUI24new_SyncedLyricsLineView15TextContentView
+_TtCC11MusicCoreUI24new_SyncedLyricsLineView23InstrumentalContentView
+_TtCC11MusicCoreUI24new_SyncedLyricsLineViewP33_BFBEAE22B31F5105D23BE1E8302991BF27CustomCurveAnimationFactory
+_TtCC16MusicApplication20SyncedLyricsLineViewP33_D1C2DE7E73A030169BC99C2A96CCFBB227CustomCurveAnimationFactory
+allLyricsLines
+initWithTTMLData:
+lyricSnippet
+lyricsBoldFont
+lyricsButton
+lyricsFont
+lyricsFullScreenTimer
+lyricsID
+lyricsLineStartingBeforeTimeOffset:
+lyricsLines
+lyricsLoader
+lyricsMode
+lyricsOnByDefaultDisabled
+lyricsOperations
+lyricsScrolling
+lyricsSections
+lyricsSnippetData
+lyricsSnippetMaxCharacters
+lyricsStaticView
+lyricsString
+lyricsSyncedView
+lyricsText
+lyricsVisibilityStart
+new_SyncedLyricsLineView
+new_SyncedLyricsViewController
+staticLyricsViewController
+syncedLyricsViewController
+v24@?0@"MSVLyricsSongInfo"8@"NSError"16

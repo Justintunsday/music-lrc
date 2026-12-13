@@ -36,6 +36,27 @@ static void event(NSString *message) {
         [h closeFile];
     }
 }
+static void describeLRC(Class c) {
+    if (!c) return;
+    unsigned n=0;
+    Ivar *vars=class_copyIvarList(c,&n);
+    NSMutableString *out=[NSMutableString stringWithFormat:@"%@ : %@ fields",NSStringFromClass(c),NSStringFromClass(class_getSuperclass(c))];
+    for (unsigned i=0;i<n;i++) [out appendFormat:@" %s:%s",ivar_getName(vars[i]),ivar_getTypeEncoding(vars[i]) ?: "?"];
+    free(vars);
+    Method *m=class_copyMethodList(c,&n);
+    [out appendString:@" methods"];
+    for (unsigned i=0;i<n;i++) [out appendFormat:@" %s",sel_getName(method_getName(m[i]))];
+    free(m); event(out);
+}
+static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
+    if (depth>9) return;
+    NSString *name=NSStringFromClass(v.class);
+    if ([seen containsObject:name] && depth>2) return;
+    if (![seen containsObject:name] && [name containsString:@"Music"]) describeLRC(v.class);
+    [seen addObject:name];
+    event([NSString stringWithFormat:@"%d %@ %@ sub=%lu layers=%@",depth,name,NSStringFromCGRect(v.frame),(unsigned long)v.subviews.count,@(v.layer.sublayers.count)]);
+    for (UIView *sub in v.subviews) inspectLRC(sub,depth+1,seen);
+}
 @interface LRCPanel : UIButton <UITableViewDataSource>
 @property(nonatomic,copy) NSString *status;
 @property(nonatomic,strong) NSTimer *timer;
@@ -295,6 +316,13 @@ static void event(NSString *message) {
     UIView *v=self.view;
     if ([v viewWithTag:786318]) return;
     LRCPanel *panel=[LRCPanel new]; panel.tag=786318; [panel attach:v];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        describeLRC(self.class);
+        describeLRC(NSClassFromString(@"MSVLyricsLine"));
+        describeLRC(NSClassFromString(@"MSVLyricsTTMLParser"));
+        describeLRC(NSClassFromString(@"MPStoreLyricsRequest"));
+        inspectLRC(v,0,[NSMutableSet set]);
+    });
     event([@"panel " stringByAppendingString:name]);
 }
 %end
@@ -302,9 +330,9 @@ static void event(NSString *message) {
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.Music"]) return;
         NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
-        if (![prefs boolForKey:@"JTCaption.authUpgrade1"]) {
+        if (![prefs boolForKey:@"JTCaption.nativeProbe1"]) {
             [prefs setBool:NO forKey:@"JTCaption.consent"];
-            [prefs setBool:YES forKey:@"JTCaption.authUpgrade1"];
+            [prefs setBool:YES forKey:@"JTCaption.nativeProbe1"];
         }
         %init;
         Class c=NSClassFromString(@"MSVLyricsTTMLParser");
@@ -316,8 +344,3 @@ static void event(NSString *message) {
         event(getInfo ? @"async clock enabled" : @"clock missing");
     }
 }
-
-
-
-
-

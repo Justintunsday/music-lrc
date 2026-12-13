@@ -87,9 +87,10 @@ static void event(NSString *message) {
         NSArray<UITextField *> *f=weakAlert.textFields;
         NSURL *url=[CaptionClient endpoint:f[0].text];
         NSString *model=[f[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString *secret=f[2].text;
+        NSString *secret=[CaptionClient normalizedKey:f[2].text];
         NSString *error=nil;
         if (!url || !model.length || !f[3].text.length) error=@"请填写 HTTPS 地址、模型和目标语言。";
+        else if (f[2].text.length && !secret.length) error=@"密钥中含空格或非英文字符，请重新粘贴。";
         else if (secret.length && ![CaptionClient.shared saveKey:secret endpoint:url]) error=@"无法写入钥匙串，设置未保存。";
         if (error) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [self message:error]; });
@@ -148,6 +149,13 @@ static void event(NSString *message) {
     BOOL on=[NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"];
     toggle.state=on ? UIMenuElementStateOn : UIMenuElementStateOff;
     NSMutableArray *options=[NSMutableArray arrayWithObjects:toggle,settings,nil];
+    if ([[NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @""].host.lowercaseString isEqual:@"api.deepseek.com"]) {
+        [options addObject:[UIAction actionWithTitle:@"测试连接（不发送歌词）" image:[UIImage systemImageNamed:@"checkmark.shield"] identifier:nil handler:^(UIAction *a){
+            [CaptionClient.shared testDeepSeek:^(NSString *result){
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [w message:result]; });
+            }];
+        }]];
+    }
     if (on) {
         UIAction *retry=[UIAction actionWithTitle:self.status ?: @"重新请求" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *a){ [w generate]; }];
         [options addObject:retry];
@@ -293,6 +301,11 @@ static void event(NSString *message) {
 %ctor {
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.Music"]) return;
+        NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+        if (![prefs boolForKey:@"JTCaption.authUpgrade1"]) {
+            [prefs setBool:NO forKey:@"JTCaption.consent"];
+            [prefs setBool:YES forKey:@"JTCaption.authUpgrade1"];
+        }
         %init;
         Class c=NSClassFromString(@"MSVLyricsTTMLParser");
         if (class_getInstanceMethod(c,NSSelectorFromString(@"initWithTTMLData:"))) {
@@ -303,6 +316,7 @@ static void event(NSString *message) {
         event(getInfo ? @"async clock enabled" : @"clock missing");
     }
 }
+
 
 
 

@@ -4,6 +4,9 @@
 + (NSURL *)endpoint:(NSString *)raw;
 + (NSDictionary *)decode:(NSData *)response count:(NSInteger)n;
 - (BOOL)saveKey:(NSString *)key endpoint:(NSURL *)url;
++ (NSString *)normalizedKey:(NSString *)value;
+- (void)testDeepSeek:(void (^)(NSString *))done;
 - (void)cancel;
 - (void)generate:(LRCTracks *)tracks completion:(void (^)(NSString *status))done;
 @end
+

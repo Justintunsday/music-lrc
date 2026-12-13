@@ -36,6 +36,27 @@
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completion {
     completion(nil);
 }
++ (NSString *)normalizedKey:(NSString *)value {
+    NSString *s=[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([s.lowercaseString hasPrefix:@"bearer "]) s=[[s substringFromIndex:7] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!s.length || [s rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location!=NSNotFound || ![s canBeConvertedToEncoding:NSASCIIStringEncoding]) return nil;
+    return s;
+}
+- (void)testDeepSeek:(void (^)(NSString *))done {
+    NSURL *url=[CaptionClient endpoint:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @""];
+    if (![url.host.lowercaseString isEqual:@"api.deepseek.com"] || url.port) { done(@"请先保存 DeepSeek 官方接口地址"); return; }
+    NSString *key=[CaptionClient normalizedKey:[self key:url]];
+    if (!key.length) { done(@"当前地址未读到有效密钥，请在翻译设置中重新输入并保存。"); return; }
+    NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.deepseek.com/models"]];
+    [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
+    [[_session dataTaskWithRequest:req completionHandler:^(NSData *data,NSURLResponse *res,NSError *err){
+        NSInteger status=[(NSHTTPURLResponse *)res statusCode];
+        if (err) { done(@"无法连接 DeepSeek，请检查网络。"); return; }
+        if (status==401) { done(@"DeepSeek 拒绝了已提交的密钥（401）。请核对或重新创建 API Key。"); return; }
+        if (status!=200) { done([NSString stringWithFormat:@"HTTP %ld",(long)status]); return; }
+        done(@"DeepSeek 认证成功。仅查询了模型列表，未发送歌词。");
+    }] resume];
+}
 - (NSDictionary *)query:(NSURL *)url {
     return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService:@"io.github.justintunsday.musiclrc",
@@ -128,12 +149,16 @@
     req.HTTPMethod=@"POST";
     req.HTTPBody=[NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    NSString *key=[self key:url];
+    NSString *key=[CaptionClient normalizedKey:[self key:url]];
+    if ([url.host.lowercaseString isEqual:@"api.deepseek.com"] && !key.length) {
+        done(@"未读到密钥，请重新保存"); return;
+    }
     if (key.length) [req setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
     done(@"正在生成…");
     _task=[_session dataTaskWithRequest:req completionHandler:^(NSData *data,NSURLResponse *res,NSError *error){
         if (token!=self->serial) return;
         NSInteger status=[(NSHTTPURLResponse *)res statusCode];
+        if (status==401) { done(@"401 认证失败，请测试连接"); return; }
         if (error || status!=200) { done(error ? @"连接失败" : [NSString stringWithFormat:@"HTTP %ld",(long)status]); return; }
         NSDictionary *answer=[CaptionClient decode:data count:lines.count];
         if (!answer) { done(@"返回格式或行数有误"); return; }
@@ -143,3 +168,4 @@
     [_task resume];
 }
 @end
+

@@ -31,6 +31,7 @@ int main(void) { @autoreleasepool {
     NSData *data=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
     NSCAssert([CaptionClient decode:data count:1] && ![CaptionClient decode:data count:2],@"response validation");
     NSCAssert(![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"],@"opt in");
+    NSCAssert([[CaptionClient normalizedKey:@"  Bearer demo\n"] isEqual:@"demo"] && ![CaptionClient normalizedKey:@"a b"],@"key formatting");
     CaptionClient *client=CaptionClient.shared;
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.protocolClasses=@[LocalReply.class];
@@ -55,5 +56,6 @@ int main(void) { @autoreleasepool {
     [d removeObjectForKey:@"JTCaption.consent"];
     return 0;
 } }
+
 
 

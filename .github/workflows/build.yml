@@ -2,7 +2,7 @@ name: Build
 on:
   workflow_dispatch:
   push:
-    paths: ['*.x', '*.m', '*.h', 'Makefile', 'control', '*.plist', '.github/workflows/build.yml']
+    paths: ['*.x', '*.m', '*.swift', '*.h', 'Makefile', 'control', '*.plist', '.github/workflows/build.yml']
 permissions:
   contents: read
 jobs:
@@ -32,4 +32,3 @@ jobs:
         with:
           name: MusicLRC
           path: packages/
-

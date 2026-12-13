@@ -8,7 +8,7 @@ static void event(NSString *message);
 static NSUInteger generation;
 typedef void (*LRCGetInfo)(dispatch_queue_t,void (^)(NSDictionary *));
 static LRCGetInfo getInfo;
-static double elapsed;
+static NSString *catalogID;
 static NSString *item;
 static CFAbsoluteTime parsed;
 static void refreshTime(void) {
@@ -20,9 +20,9 @@ static void refreshTime(void) {
             item=[identifier copy];
             event(@"now playing item changed");
         }
-        NSDate *date=info[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
-        double offset=[date isKindOfClass:NSDate.class] ? -date.timeIntervalSinceNow : 0;
-        elapsed=[info[@"kMRMediaRemoteNowPlayingInfoElapsedTime"] doubleValue]+offset*[info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue];
+        NSString *song=[info[@"kMRMediaRemoteNowPlayingInfoiTunesStoreIdentifier"] description] ?: [info[@"kMRMediaRemoteNowPlayingInfoStoreIdentifier"] description];
+        if (song && ![catalogID isEqual:song]) event([song longLongValue]>0 ? @"catalog ID present" : @"no catalog ID");
+        catalogID=song;
     });
 }
 static void event(NSString *message) {
@@ -36,44 +36,76 @@ static void event(NSString *message) {
         [h closeFile];
     }
 }
-static void describeLRC(Class c) {
-    if (!c) return;
-    unsigned n=0;
-    Ivar *vars=class_copyIvarList(c,&n);
-    NSMutableString *out=[NSMutableString stringWithFormat:@"%@ : %@ fields",NSStringFromClass(c),NSStringFromClass(class_getSuperclass(c))];
-    for (unsigned i=0;i<n;i++) [out appendFormat:@" %s:%s",ivar_getName(vars[i]),ivar_getTypeEncoding(vars[i]) ?: "?"];
-    free(vars);
-    Method *m=class_copyMethodList(c,&n);
-    [out appendString:@" methods"];
-    for (unsigned i=0;i<n;i++) [out appendFormat:@" %s",sel_getName(method_getName(m[i]))];
-    free(m); event(out);
+@interface NSObject (JTMusicModel)
+- (NSArray *)lyricsLines;
+- (NSArray *)availableTranslations;
+- (id)translatedTextForLyricsLine:(id)line language:(NSString *)language;
+- (NSString *)translationKey;
+- (NSAttributedString *)lyricsText;
+- (UILabel *)accessibilityLyricLabel;
+- (UILabel *)accessibilitySelectedLyricLabel;
++ (void)fetch:(NSString *)song completion:(void (^)(NSData *,NSString *))completion;
+@end
+
+static NSString *normalized(NSString *text) {
+    return [[[text ?: @"" lowercaseString] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
 }
-static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
-    if (depth>9) return;
-    NSString *name=NSStringFromClass(v.class);
-    if ([seen containsObject:name] && depth>=2) return;
-    if ([name isEqual:@"MusicApplication.SyncedLyricsLineView"]) {
-        for (NSString *key in @[@"accessibilityLyricLabel",@"accessibilitySelectedLyricLabel"]) {
-            if (![v respondsToSelector:NSSelectorFromString(key)]) continue;
-            id x=[v valueForKey:key];
-            event([NSString stringWithFormat:@"%@ class %@",key,[x class]]);
-            if ([x isKindOfClass:UILabel.class]) {
-                UILabel *l=x;
-                event([NSString stringWithFormat:@"text length %lu frame %@ fit %@ attrs %@",(unsigned long)l.text.length,NSStringFromCGRect(l.frame),NSStringFromCGSize([v sizeThatFits:v.bounds.size]),l.attributedText.length ? [l.attributedText attributesAtIndex:0 effectiveRange:NULL].allKeys : @[]]);
-            }
-        }
+static void includeNative(id info,LRCTracks *r) {
+    if (![info respondsToSelector:@selector(availableTranslations)] || ![info respondsToSelector:@selector(translatedTextForLyricsLine:language:)]) return;
+    NSArray *langs=[info availableTranslations];
+    if (![langs isKindOfClass:NSArray.class] || !langs.count || ![langs.firstObject isKindOfClass:NSString.class]) return;
+    NSString *lang=[NSBundle preferredLocalizationsFromArray:langs].firstObject ?: langs.firstObject;
+    for (id line in [info lyricsLines]) {
+        NSString *key=[line translationKey];
+        if (!key.length) continue;
+        id text=[info translatedTextForLyricsLine:line language:lang];
+        if ([text isKindOfClass:NSAttributedString.class]) text=[text string];
+        if ([text isKindOfClass:NSString.class] && [text length]) r.translations[key]=text;
     }
-    if (![seen containsObject:name] && [name containsString:@"Music"]) describeLRC(v.class);
-    [seen addObject:name];
-    event([NSString stringWithFormat:@"%d %@ %@ sub=%lu layers=%@",depth,name,NSStringFromCGRect(v.frame),(unsigned long)v.subviews.count,@(v.layer.sublayers.count)]);
-    for (UIView *sub in v.subviews) inspectLRC(sub,depth+1,seen);
 }
-@interface LRCPanel : UIButton <UITableViewDataSource>
+static char baseKey, renderedKey;
+static NSAttributedString *sourceLabel(UILabel *label) {
+    NSAttributedString *old=objc_getAssociatedObject(label,&renderedKey);
+    if (old && [old isEqualToAttributedString:label.attributedText]) return objc_getAssociatedObject(label,&baseKey);
+    return label.attributedText;
+}
+static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,BOOL hide,BOOL large) {
+    if (![label isKindOfClass:UILabel.class]) return NO;
+    NSAttributedString *base=sourceLabel(label);
+    if (!base.length) return NO;
+    BOOL active=translation.length || reading.length;
+    if (!active && !objc_getAssociatedObject(label,&baseKey)) return NO;
+    NSMutableAttributedString *out=[NSMutableAttributedString new];
+    void (^append)(NSString *,BOOL)=^(NSString *text,BOOL big) {
+        if (!text.length) return;
+        NSMutableDictionary *attrs=[[base attributesAtIndex:0 effectiveRange:NULL] mutableCopy];
+        UIFont *font=attrs[NSFontAttributeName] ?: label.font;
+        attrs[NSFontAttributeName]=[UIFont systemFontOfSize:big ? font.pointSize : MAX(14,round(font.pointSize*0.60)) weight:big ? UIFontWeightBold : UIFontWeightSemibold];
+        NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
+        style.alignment=label.textAlignment;
+        style.paragraphSpacingBefore=3; style.paragraphSpacing=3;
+        attrs[NSParagraphStyleAttributeName]=style;
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:out.length ? [@"\n" stringByAppendingString:text] : text attributes:attrs]];
+    };
+    append(reading,large || hide);
+    if (!hide || !active) {
+        if (out.length) [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:[base attributesAtIndex:0 effectiveRange:NULL]]];
+        [out appendAttributedString:base];
+    }
+    append(translation,hide && !reading.length);
+    if ([out isEqualToAttributedString:label.attributedText]) return NO;
+    objc_setAssociatedObject(label,&baseKey,active ? base : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    label.attributedText=out;
+    objc_setAssociatedObject(label,&renderedKey,active ? label.attributedText : nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [label invalidateIntrinsicContentSize];
+    return YES;
+}
+@interface LRCPanel : UIButton
 @property(nonatomic,copy) NSString *status;
 @property(nonatomic,strong) NSTimer *timer;
-@property(nonatomic,strong) UITableView *list;
+@property(nonatomic,weak) LRCTracks *attempted;
 @property(nonatomic,strong) LRCTracks *model;
-@property(nonatomic) NSInteger active;
+
 @property(nonatomic) BOOL translated, roman, hideSource, largeReading;
 @end
 @implementation LRCPanel
@@ -204,57 +236,82 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     self.backgroundColor=[UIColor colorWithWhite:1 alpha:show ? 0.94 : 0.19];
     self.tintColor=show ? UIColor.blackColor : UIColor.whiteColor;
     self.accessibilityValue=show ? @"已开启" : @"未开启";
-    _list.hidden=!show;
-    for (UIView *v in self.superview.subviews) {
-        if (v==self || v==_list) continue;
-        if (show && !v.hidden) {
-            objc_setAssociatedObject(v,@selector(configure),@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            v.hidden=YES;
-        } else if (!show && objc_getAssociatedObject(v,@selector(configure))) {
-            v.hidden=NO;
-            objc_setAssociatedObject(v,@selector(configure),nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self applyNative];
+}
+- (void)applyNative {
+    UIView *host=self.superview;
+    if (!host) return;
+    NSMutableDictionary *index=[NSMutableDictionary dictionary];
+    for (NSDictionary *line in _model.lines) {
+        NSString *norm=normalized(line[@"text"]);
+        if (!index[norm]) index[norm]=[NSMutableArray array];
+        [index[norm] addObject:line[@"key"]];
+    }
+    NSInteger count=0,matched=0,changed=0;
+    for (UIView *scroll in host.subviews) {
+        if (![scroll isKindOfClass:UIScrollView.class]) continue;
+        NSArray *rows=[scroll.subviews sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+            return [@(a.center.y) compare:@(b.center.y)];
+        }];
+        for (UIView *row in rows) {
+            if (![NSStringFromClass(row.class) hasSuffix:@".SyncedLyricsLineView"] || ![row respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
+            UILabel *label=[row accessibilityLyricLabel];
+            if (![label isKindOfClass:UILabel.class]) continue;
+            count++;
+            NSMutableArray *keys=index[normalized(sourceLabel(label).string)];
+            NSString *key=keys.firstObject;
+            if (key) { matched++; [keys removeObjectAtIndex:0]; }
+            NSString *t=key && self.hasTranslation ? _model.translations[key] : nil;
+            NSString *r=key && self.hasReading ? _model.readings[key] : nil;
+            BOOL updated=renderLabel(label,t,r,_hideSource,_largeReading);
+            if ([row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) {
+                UILabel *selected=[row accessibilitySelectedLyricLabel];
+                if (selected!=label && [selected isKindOfClass:UILabel.class] && [normalized(sourceLabel(selected).string) isEqual:normalized(sourceLabel(label).string)])
+                    updated|=renderLabel(selected,t,r,_hideSource,_largeReading);
+            }
+            if (updated) { [row setNeedsLayout]; changed++; }
         }
     }
-    _active=-2;
-    [_list reloadData];
-    [self update];
+    if (changed) {
+        [UIView performWithoutAnimation:^{
+            CGRect b=host.bounds, probe=b;
+            probe.size.width+=0.5;
+            host.bounds=probe;
+            [host setNeedsLayout]; [host layoutIfNeeded];
+            host.bounds=b;
+            [host setNeedsLayout]; [host layoutIfNeeded];
+        }];
+    }
+    event([NSString stringWithFormat:@"native rows=%ld matched=%ld updated=%ld",(long)count,(long)matched,(long)changed]);
 }
-- (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section {
-    return _model.lines.count;
-}
-- (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell=[table dequeueReusableCellWithIdentifier:@"line" forIndexPath:path];
-    NSDictionary *line=_model.lines[path.row];
-    NSString *key=line[@"key"];
-    NSString *reading=self.hasReading ? _model.readings[key] : nil;
-    NSString *translation=self.hasTranslation ? _model.translations[key] : nil;
-    NSMutableAttributedString *text=[NSMutableAttributedString new];
-    BOOL large=reading && _largeReading;
-    void (^append)(NSString *,BOOL)=^(NSString *s,BOOL big){
-        if (!s.length) return;
-        [text appendAttributedString:[[NSAttributedString alloc] initWithString:text.length ? [@"\n" stringByAppendingString:s] : s attributes:@{
-            NSFontAttributeName:[UIFont systemFontOfSize:big ? 26 : 17 weight:big ? UIFontWeightBold : UIFontWeightMedium],
-            NSForegroundColorAttributeName:[UIColor colorWithWhite:1 alpha:path.row==self.active ? 1 : 0.46]}]];
-    };
-    if (reading) append(reading,large || _hideSource);
-    if (!_hideSource || (!reading && !translation)) append(line[@"text"],!large);
-    if (translation) append(translation,_hideSource && !reading);
-    cell.backgroundColor=UIColor.clearColor;
-    cell.textLabel.numberOfLines=0;
-    cell.textLabel.attributedText=text;
-    return cell;
+- (void)catalog {
+    LRCTracks *current=_model;
+    if (!current || _attempted==current || !catalogID.length || [catalogID isEqual:@"0"]) return;
+    Class c=NSClassFromString(@"JTCatalog");
+    if (![c respondsToSelector:@selector(fetch:completion:)]) return;
+    _attempted=current;
+    NSString *requested=catalogID;
+    [c fetch:requested completion:^(NSData *data,NSString *status){
+        if (current!=tracks || ![catalogID isEqual:requested]) return;
+        event(status);
+        if (!data) return;
+        LRCTracks *extra=[[LRCTracks alloc] initWithData:data];
+        NSMutableDictionary *map=[NSMutableDictionary dictionary];
+        for (NSDictionary *line in extra.lines) map[normalized(line[@"text"])]=line[@"key"];
+        NSInteger merged=0;
+        for (NSDictionary *line in current.lines) {
+            NSString *from=map[normalized(line[@"text"])], *to=line[@"key"];
+            if (!from) continue;
+            if (extra.translations[from]) { current.translations[to]=extra.translations[from]; merged++; }
+            if (extra.readings[from]) { current.readings[to]=extra.readings[from]; merged++; }
+        }
+        event([NSString stringWithFormat:@"catalog merged=%ld",(long)merged]);
+        if (merged) [self configure];
+    }];
 }
 - (void)update {
-    if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; return; }
-    if (_list.hidden || !_model.lines.count) return;
-    NSDictionary *line=[_model at:elapsed];
-    NSInteger row=line ? (NSInteger)[_model.lines indexOfObjectIdenticalTo:line] : -1;
-    if (row==_active) return;
-    _active=row;
-    [_list reloadData];
-    if (row>=0 && row<(NSInteger)_model.lines.count && !_list.dragging && !_list.decelerating) {
-        [_list scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0] atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
-    }
+    if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; }
+    [self catalog];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
@@ -264,18 +321,8 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
         _timer=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t){ refreshTime(); [weakSelf update]; }];
     }
 }
+- (void)nativeUpdate:(NSNotification *)n { if (n.object==_model) [self configure]; }
 - (void)attach:(UIView *)v {
-    _list=[[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    _list.translatesAutoresizingMaskIntoConstraints=NO;
-    _list.backgroundColor=UIColor.clearColor;
-    _list.separatorStyle=UITableViewCellSeparatorStyleNone;
-    _list.allowsSelection=NO;
-    _list.rowHeight=UITableViewAutomaticDimension;
-    _list.estimatedRowHeight=95;
-    _list.contentInset=UIEdgeInsetsMake(25,0,80,0);
-    [_list registerClass:UITableViewCell.class forCellReuseIdentifier:@"line"];
-    _list.dataSource=self;
-    [v addSubview:_list];
     self.translatesAutoresizingMaskIntoConstraints=NO;
     self.layer.cornerRadius=21;
     self.showsMenuAsPrimaryAction=YES;
@@ -283,10 +330,6 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     [self setImage:[UIImage systemImageNamed:@"character.bubble.fill"] forState:0];
     [v addSubview:self];
     [NSLayoutConstraint activateConstraints:@[
-        [_list.leadingAnchor constraintEqualToAnchor:v.leadingAnchor constant:12],
-        [_list.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-12],
-        [_list.topAnchor constraintEqualToAnchor:v.topAnchor],
-        [_list.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
         [self.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-23],
         [self.widthAnchor constraintEqualToConstant:42],
         [self.heightAnchor constraintEqualToConstant:42],
@@ -294,6 +337,7 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     for (NSString *key in @[@"translated",@"roman",@"hideSource",@"largeReading"]) {
         [self setValue:@([NSUserDefaults.standardUserDefaults boolForKey:[@"JTCaption." stringByAppendingString:key]]) forKey:key];
     }
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(nativeUpdate:) name:@"JTNativeUpdated" object:nil];
     _model=tracks;
     [self configure]; [self generate];
 }
@@ -302,13 +346,6 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
 %hook MSVLyricsTTMLParser
 - (id)initWithTTMLData:(NSData *)data {
     id result=%orig;
-    if (result) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-            @try { id info=[result valueForKey:@"lyricsInfo"];
-            NSArray *lines=[info valueForKey:@"lyricsLines"];
-            event([NSString stringWithFormat:@"native lines=%lu langs=%lu map=%lu words=%lu keyed=%d",(unsigned long)lines.count,(unsigned long)[[info valueForKey:@"availableTranslations"] count],(unsigned long)[[info valueForKey:@"translationsMap"] count],(unsigned long)[[lines.firstObject valueForKey:@"words"] count],[lines.firstObject valueForKey:@"translationKey"]!=nil]); } @catch (NSException *e) { event(@"native summary unavailable"); }
-        });
-    }
     if (result && [data isKindOfClass:NSData.class]) {
         NSData *copy=[data copy];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -317,7 +354,15 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
                 event([NSString stringWithFormat:@"lines=%lu translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
-                dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) tracks=r; });
+                dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
+                    tracks=r;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                        if (tracks!=r || ![result respondsToSelector:NSSelectorFromString(@"lyricsInfo")]) return;
+                        NSUInteger before=r.translations.count;
+                        includeNative([result valueForKey:@"lyricsInfo"],r);
+                        if (r.translations.count!=before) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:r];
+                    });
+                } });
             });
         });
     }
@@ -334,18 +379,6 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     UIView *v=self.view;
     if ([v viewWithTag:786318]) return;
     LRCPanel *panel=[LRCPanel new]; panel.tag=786318; [panel attach:v];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-        describeLRC(self.class);
-        describeLRC(NSClassFromString(@"MSVLyricsSongInfo"));
-        describeLRC(NSClassFromString(@"MSVLyricsTextElement"));
-        describeLRC(NSClassFromString(@"MSVLyricsWord"));
-        describeLRC(NSClassFromString(@"ICLyricsRequest"));
-        describeLRC(NSClassFromString(@"ICLyricsResponse"));
-        describeLRC(NSClassFromString(@"MSVLyricsLine"));
-        describeLRC(NSClassFromString(@"MSVLyricsTTMLParser"));
-        describeLRC(NSClassFromString(@"MPStoreLyricsRequest"));
-        inspectLRC(v,0,[NSMutableSet set]);
-    });
     event([@"panel " stringByAppendingString:name]);
 }
 %end
@@ -353,9 +386,9 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.Music"]) return;
         NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
-        if (![prefs boolForKey:@"JTCaption.nativeProbe1"]) {
+        if (![prefs boolForKey:@"JTCaption.nativeRows1"]) {
             [prefs setBool:NO forKey:@"JTCaption.consent"];
-            [prefs setBool:YES forKey:@"JTCaption.nativeProbe1"];
+            [prefs setBool:YES forKey:@"JTCaption.nativeRows1"];
         }
         %init;
         Class c=NSClassFromString(@"MSVLyricsTTMLParser");

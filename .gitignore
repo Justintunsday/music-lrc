@@ -1,0 +1,6 @@
+full/
+reports/
+packages/
+.theos/
+*.deb
+*.log

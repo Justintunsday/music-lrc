@@ -1,0 +1,34 @@
+name: Build
+on:
+  workflow_dispatch:
+  push:
+    paths: ['*.x', '*.m', '*.h', 'Makefile', 'control', '*.plist', '.github/workflows/build.yml']
+permissions:
+  contents: read
+jobs:
+  deb:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parser tests
+        run: |
+          clang -fobjc-arc -framework Foundation Tracks.m Test.m -o /tmp/tests
+          /tmp/tests
+      - name: Toolchain
+        run: |
+          export THEOS="$HOME/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
+          brew install ldid dpkg make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Package
+        run: |
+          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }}
+          dpkg-deb -c packages/*.deb
+          cd packages && shasum -a 256 *.deb > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicLRC
+          path: packages/

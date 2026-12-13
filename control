@@ -1,0 +1,9 @@
+Package: io.github.justintunsday.musiclrc
+Name: MusicLRC
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Display additional timed TTML tracks in Music
+Maintainer: Justintunsday
+Author: Justintunsday
+Section: Tweaks
+Depends: firmware (>= 16.0), mobilesubstrate

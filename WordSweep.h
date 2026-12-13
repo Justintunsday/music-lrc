@@ -25,10 +25,17 @@
     _mask=[CALayer layer];
     _mask.frame=label.bounds;
     NSTextStorage *storage=[[NSTextStorage alloc] initWithAttributedString:label.attributedText];
+    // UILabel wraps multiline text even when the inherited paragraph truncates.
+    // TextKit needs the wrapping mode on each paragraph, including its newline.
+    [label.attributedText enumerateAttribute:NSParagraphStyleAttributeName inRange:NSMakeRange(0,storage.length) options:0 usingBlock:^(NSParagraphStyle *style,NSRange range,BOOL *stop) {
+        NSMutableParagraphStyle *wrapping=[style mutableCopy] ?: [NSMutableParagraphStyle new];
+        wrapping.lineBreakMode=NSLineBreakByWordWrapping;
+        [storage addAttribute:NSParagraphStyleAttributeName value:wrapping range:range];
+    }];
     NSLayoutManager *layout=[NSLayoutManager new];
     NSTextContainer *box=[[NSTextContainer alloc] initWithSize:CGSizeMake(width,CGFLOAT_MAX)];
     box.lineFragmentPadding=0;
-    box.lineBreakMode=label.lineBreakMode;
+    box.lineBreakMode=NSLineBreakByWordWrapping;
     box.maximumNumberOfLines=label.numberOfLines;
     [layout addTextContainer:box];
     [storage addLayoutManager:layout];

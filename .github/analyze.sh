@@ -22,16 +22,22 @@ for kind in fs sys app; do
   if test -d "$m"; then
     ls "$m"
     find "$m" -type f \( -path '*/Music.app/Music' -o -name MusicApplication -o -name MusicCoreUI -o -name MusicCore \) | while read -r f; do scan "$f"; done
-    d=$(find "$m" -name dyld_shared_cache_arm64e | head -1)
+    find "$m" -name "dyld_shared_cache*" | head -60
+    for d in $(find "$m" -name "dyld_shared_cache_arm64e*" | grep -E "arm64e(\.development)?$"); do
+    ipsw dyld info -l "$d" | grep -Ei "Music|MediaServices|MediaPlayer|iTunesCloud|Lyrics" | head -80 || true
     if test -n "$d"; then
       for lib in MediaServices MediaPlayer iTunesCloud MusicUI MusicKitInternal MediaPlaybackCore MusicCoreUI MusicCore; do
-        ipsw dyld extract "$d" "$lib" -o /tmp/libs || continue
+        folder=PrivateFrameworks
+        if test "$lib" = MediaPlayer; then folder=Frameworks; fi
+        ipsw dyld extract "$d" "/System/Library/$folder/$lib.framework/$lib" -o /tmp/libs || continue
         find /tmp/libs -type f -name "$lib" | while read -r f; do scan "$f"; done
       done
     fi
   fi
+    done
   kill -INT "$pid" 2>/dev/null || true
-  if test -s report/Music.txt && test -s report/MediaServices.txt; then break; fi
+  if test -s report/MusicApplication.txt && test -s report/MediaServices.txt; then break; fi
 done
 wc -l report/*
-test -s report/Music.txt && test -s report/MediaServices.txt
+test -s report/MusicApplication.txt && test -s report/MediaServices.txt
+

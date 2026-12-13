@@ -51,7 +51,18 @@ static void describeLRC(Class c) {
 static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     if (depth>9) return;
     NSString *name=NSStringFromClass(v.class);
-    if ([seen containsObject:name] && depth>2) return;
+    if ([seen containsObject:name] && depth>=2) return;
+    if ([name isEqual:@"MusicApplication.SyncedLyricsLineView"]) {
+        for (NSString *key in @[@"accessibilityLyricLabel",@"accessibilitySelectedLyricLabel"]) {
+            if (![v respondsToSelector:NSSelectorFromString(key)]) continue;
+            id x=[v valueForKey:key];
+            event([NSString stringWithFormat:@"%@ class %@",key,[x class]]);
+            if ([x isKindOfClass:UILabel.class]) {
+                UILabel *l=x;
+                event([NSString stringWithFormat:@"text length %lu frame %@ fit %@ attrs %@",(unsigned long)l.text.length,NSStringFromCGRect(l.frame),NSStringFromCGSize([v sizeThatFits:v.bounds.size]),l.attributedText.length ? [l.attributedText attributesAtIndex:0 effectiveRange:NULL].allKeys : @[]]);
+            }
+        }
+    }
     if (![seen containsObject:name] && [name containsString:@"Music"]) describeLRC(v.class);
     [seen addObject:name];
     event([NSString stringWithFormat:@"%d %@ %@ sub=%lu layers=%@",depth,name,NSStringFromCGRect(v.frame),(unsigned long)v.subviews.count,@(v.layer.sublayers.count)]);
@@ -291,6 +302,13 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
 %hook MSVLyricsTTMLParser
 - (id)initWithTTMLData:(NSData *)data {
     id result=%orig;
+    if (result) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            @try { id info=[result valueForKey:@"lyricsInfo"];
+            NSArray *lines=[info valueForKey:@"lyricsLines"];
+            event([NSString stringWithFormat:@"native lines=%lu langs=%lu map=%lu words=%lu keyed=%d",(unsigned long)lines.count,(unsigned long)[[info valueForKey:@"availableTranslations"] count],(unsigned long)[[info valueForKey:@"translationsMap"] count],(unsigned long)[[lines.firstObject valueForKey:@"words"] count],[lines.firstObject valueForKey:@"translationKey"]!=nil]); } @catch (NSException *e) { event(@"native summary unavailable"); }
+        });
+    }
     if (result && [data isKindOfClass:NSData.class]) {
         NSData *copy=[data copy];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -318,6 +336,11 @@ static void inspectLRC(UIView *v, int depth, NSMutableSet *seen) {
     LRCPanel *panel=[LRCPanel new]; panel.tag=786318; [panel attach:v];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
         describeLRC(self.class);
+        describeLRC(NSClassFromString(@"MSVLyricsSongInfo"));
+        describeLRC(NSClassFromString(@"MSVLyricsTextElement"));
+        describeLRC(NSClassFromString(@"MSVLyricsWord"));
+        describeLRC(NSClassFromString(@"ICLyricsRequest"));
+        describeLRC(NSClassFromString(@"ICLyricsResponse"));
         describeLRC(NSClassFromString(@"MSVLyricsLine"));
         describeLRC(NSClassFromString(@"MSVLyricsTTMLParser"));
         describeLRC(NSClassFromString(@"MPStoreLyricsRequest"));

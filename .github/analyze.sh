@@ -23,7 +23,7 @@ for kind in fs sys app; do
     ls "$m"
     find "$m" -type f \( -path '*/Music.app/Music' -o -name MusicApplication -o -name MusicCoreUI -o -name MusicCore \) | while read -r f; do scan "$f"; done
     find "$m" -name "dyld_shared_cache*" | head -60
-    for d in $(find "$m" -name "dyld_shared_cache_arm64e*" | grep -E "arm64e(\.development)?$"); do
+    for d in $(find "$m" -name "dyld_shared_cache_arm64e*" | grep -E "arm64e(\.development)?$" | sort -r); do
     ipsw dyld info -l "$d" | grep -Ei "Music|MediaServices|MediaPlayer|iTunesCloud|Lyrics" | head -80 || true
     if test -n "$d"; then
       for lib in MediaServices MediaPlayer iTunesCloud MusicUI MusicKitInternal MediaPlaybackCore MusicCoreUI MusicCore; do
@@ -33,11 +33,12 @@ for kind in fs sys app; do
         find /tmp/libs -type f -name "$lib" | while read -r f; do scan "$f"; done
       done
     fi
-  fi
     done
+  fi
   kill -INT "$pid" 2>/dev/null || true
   if test -s report/MusicApplication.txt && test -s report/MediaServices.txt; then break; fi
 done
 wc -l report/*
 test -s report/MusicApplication.txt && test -s report/MediaServices.txt
+
 

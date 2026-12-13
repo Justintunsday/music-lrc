@@ -239,7 +239,14 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
 }
 - (void)generate {
     LRCTracks *current=_model;
-    if (localOnly() || !current || !self.window || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
+    if (!current || !self.window) return;
+    if ([CaptionClient.shared restoreCached:current]) {
+        self.status=@"已读取本地译文";
+        if (![NSUserDefaults.standardUserDefaults objectForKey:@"JTCaption.translated"]) self.translated=YES;
+        [self configure];
+        return;
+    }
+    if (localOnly() || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
     __weak LRCPanel *weakSelf=self;
     [CaptionClient.shared generate:current completion:^(NSString *status){
         LRCPanel *panel=weakSelf;
@@ -278,6 +285,15 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     BOOL on=[NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"];
     toggle.state=on ? UIMenuElementStateOn : UIMenuElementStateOff;
     NSMutableArray *options=[NSMutableArray arrayWithObjects:toggle,settings,nil];
+    [options addObject:[UIAction actionWithTitle:@"清空本地翻译缓存" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a){
+        UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"清空本地翻译缓存？" message:@"将删除所有已缓存的 LLM 译文和发音。当前显示的内容保留至重新载入歌词。" preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+            w.status=[CaptionClient.shared clearTranslations] ? @"本地缓存已清空" : @"清空缓存失败";
+            [w configure];
+        }]];
+        [[w presenter] presentViewController:alert animated:YES completion:nil];
+    }]];
     if ([[NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @""].host.lowercaseString isEqual:@"api.deepseek.com"]) {
         [options addObject:[UIAction actionWithTitle:@"测试连接（不发送歌词）" image:[UIImage systemImageNamed:@"checkmark.shield"] identifier:nil handler:^(UIAction *a){
             [CaptionClient.shared testDeepSeek:^(NSString *result){
@@ -290,7 +306,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
             LRCPanel *p=w;
             LRCTracks *snapshot=p.model;
             NSString *host=[NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"]].host;
-            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"仅翻译这首歌？" message:[NSString stringWithFormat:@"本曲歌词将发送至 %@，可能产生费用。不会开启自动翻译。",host] preferredStyle:UIAlertControllerStyleAlert];
+            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"仅翻译这首歌？" message:[NSString stringWithFormat:@"本曲歌词将发送至 %@，可能产生费用。译文和发音将缓存在本机。不会开启自动翻译。",host] preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
             [alert addAction:[UIAlertAction actionWithTitle:@"翻译" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act){
                 if (!snapshot || snapshot!=tracks || snapshot!=p.model) return;

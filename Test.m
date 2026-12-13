@@ -49,6 +49,8 @@ int main(void) { @autoreleasepool {
     NSCAssert([combined mergeSupplement:fragments]==1 && combined.wordCount==2 && [combined.lines[0][@"words"][1][@"loc"] intValue]==4,@"split phrases");
     NSCAssert([[CaptionClient normalizedKey:@"  Bearer demo\n"] isEqual:@"demo"] && ![CaptionClient normalizedKey:@"a b"],@"key formatting");
     CaptionClient *client=CaptionClient.shared;
+    NSURL *temp=[[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    [client setValue:temp forKey:@"cacheRoot"];
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.protocolClasses=@[LocalReply.class];
     [client setValue:[NSURLSession sessionWithConfiguration:config delegate:client delegateQueue:NSOperationQueue.mainQueue] forKey:@"session"];
@@ -70,6 +72,18 @@ int main(void) { @autoreleasepool {
     [client generate:track completion:^(NSString *s){}];
     NSCAssert(track.readings.count==2 && calls==1,@"cache");
     [d removeObjectForKey:@"JTCaption.consent"];
+    CaptionClient *fresh=[CaptionClient new];
+    [fresh setValue:temp forKey:@"cacheRoot"];
+    LRCTracks *again=[[LRCTracks alloc] initWithData:[sample dataUsingEncoding:4]];
+    [d setObject:@"other" forKey:@"JTCaption.model"];
+    NSCAssert(![fresh restoreCached:again],@"model isolation");
+    [d setObject:@"test" forKey:@"JTCaption.model"];
+    [d setObject:@"日本語" forKey:@"JTCaption.language"];
+    NSCAssert(![fresh restoreCached:again],@"language isolation");
+    [d removeObjectForKey:@"JTCaption.language"];
+    NSCAssert([fresh restoreCached:again] && [again.translations[@"jt-0"] isEqual:@"星光"] && again.readings.count==2 && calls==1,@"offline disk hit");
+    NSCAssert([fresh clearTranslations],@"clear");
+    NSCAssert(![fresh restoreCached:[[LRCTracks alloc] initWithData:[sample dataUsingEncoding:4]]] && calls==1,@"offline miss after clear");
     return 0;
 } }
 

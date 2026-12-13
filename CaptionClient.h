@@ -7,6 +7,8 @@
 + (NSString *)normalizedKey:(NSString *)value;
 - (void)testDeepSeek:(void (^)(NSString *))done;
 - (void)translateOnce:(LRCTracks *)tracks completion:(void (^)(NSString *status))done;
+- (BOOL)restoreCached:(LRCTracks *)tracks;
+- (BOOL)clearTranslations;
 - (void)cancel;
 - (void)generate:(LRCTracks *)tracks completion:(void (^)(NSString *status))done;
 @end

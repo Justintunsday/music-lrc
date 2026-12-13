@@ -84,7 +84,7 @@ static void includeNative(id info,LRCTracks *r) {
         if ([text isKindOfClass:NSString.class] && [text length]) r.translations[key]=text;
     }
 }
-static char baseKey, renderedKey, sourceRangeKey, wordStateKey;
+static char sizingKey, baseKey, renderedKey, sourceRangeKey, wordStateKey;
 #import "WordSweep.h"
 static void resetSweep(UILabel *label) {
     JTWordSweep *state=objc_getAssociatedObject(label,&wordStateKey);
@@ -97,12 +97,27 @@ static NSAttributedString *sourceLabel(UILabel *label) {
     if (old && [old.string isEqualToString:label.attributedText.string]) return objc_getAssociatedObject(label,&baseKey);
     return label.attributedText;
 }
+static void configureSizing(UILabel *label,BOOL enabled) {
+    NSArray *saved=objc_getAssociatedObject(label,&sizingKey);
+    if (enabled) {
+        if (!saved) objc_setAssociatedObject(label,&sizingKey,@[@(label.adjustsFontSizeToFitWidth),@(label.numberOfLines),@(label.lineBreakMode)],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (label.adjustsFontSizeToFitWidth) label.adjustsFontSizeToFitWidth=NO;
+        if (label.numberOfLines) label.numberOfLines=0;
+        if (label.lineBreakMode!=NSLineBreakByWordWrapping) label.lineBreakMode=NSLineBreakByWordWrapping;
+    } else if (saved) {
+        label.adjustsFontSizeToFitWidth=[saved[0] boolValue];
+        label.numberOfLines=[saved[1] integerValue];
+        label.lineBreakMode=[saved[2] integerValue];
+        objc_setAssociatedObject(label,&sizingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,BOOL hide,BOOL large) {
     if (![label isKindOfClass:UILabel.class]) return NO;
     NSAttributedString *base=sourceLabel(label);
     if (!base.length) return NO;
     BOOL active=translation.length || reading.length;
     if (!active && !objc_getAssociatedObject(label,&baseKey)) return NO;
+    configureSizing(label,active);
     NSMutableAttributedString *out=[NSMutableAttributedString new];
     void (^append)(NSString *,BOOL)=^(NSString *text,BOOL big) {
         if (!text.length) return;
@@ -374,7 +389,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
                 NSAttributedString *rendered=objc_getAssociatedObject(label,&renderedKey);
                 if (rendered && [rendered.string isEqual:label.text]) {
                     retained++;
-                    if (lastBottom>0 && CGRectGetMinY(row.frame)<lastBottom-3) overlap++;
+                    if (lastBottom>0 && CGRectGetMinY(row.frame)<lastBottom-3) { overlap++; if (overlap<=3) event([NSString stringWithFormat:@"row=%ld intrusion=%.1f height=%.1f",(long)retained,lastBottom-CGRectGetMinY(row.frame),label.bounds.size.height]); }
                     lastBottom=CGRectGetMinY(row.frame)+label.bounds.size.height*0.92;
                     if ([label sizeThatFits:CGSizeMake(label.bounds.size.width,CGFLOAT_MAX)].height>label.bounds.size.height+2) clipped++;
                 }
@@ -513,6 +528,8 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     static NSUInteger paints;
     paints++;
     if (CACurrentMediaTime()-lastReport>5) {
+        JTSweepLine *first=state.rows.firstObject;
+        event([NSString stringWithFormat:@"bands=%lu first=%@ x=%.2f time=%.2f start=%.2f end=%.2f font=%.1f fit=%d lines=%ld",(unsigned long)state.rows.count,NSStringFromCGRect(first.gradient.frame),first.gradient.startPoint.x,now,[words.firstObject[@"start"] doubleValue],[words.lastObject[@"end"] doubleValue],active.font.pointSize,active.adjustsFontSizeToFitWidth,(long)active.numberOfLines]);
         event([NSString stringWithFormat:@"sweep frames=%lu segments=%lu rate=%.1f",(unsigned long)paints,(unsigned long)words.count,playbackRate]);
         lastReport=CACurrentMediaTime(); paints=0;
     }
@@ -572,7 +589,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     UILabel *l=[(UIView *)self accessibilityLyricLabel];
     if ([l isKindOfClass:UILabel.class]) {
         CGFloat w=l.bounds.size.width>1 ? l.bounds.size.width : size.width;
-        result.height=MAX(result.height,requiredHeight(l,w));
+        if (objc_getAssociatedObject(l,&renderedKey)) result.height=MAX(result.height,requiredHeight(l,w)+10);
     }
     return result;
 }
@@ -601,7 +618,8 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
         if ([text.string isEqualToString:base.string] || [text.string isEqualToString:rendered.string]) {
             text=rendered;
         } else if (text.length && ![text.string isEqualToString:rendered.string]) {
-            objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            configureSizing(self,NO);
+        objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&sourceRangeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
@@ -618,6 +636,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             if (![self.attributedText.string isEqual:rendered.string]) self.attributedText=rendered;
             return;
         }
+        configureSizing(self,NO);
         objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }

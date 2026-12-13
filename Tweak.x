@@ -104,9 +104,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
 @property(nonatomic,copy) NSString *status;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,weak) LRCTracks *attempted;
-@property(nonatomic,strong) NSHashTable<UILabel *> *boundLabels;
-@property(nonatomic) CFTimeInterval lastBind;
-@property(nonatomic) NSInteger rebinds;
+@property(nonatomic,copy) NSDictionary *keyByText;
 @property(nonatomic,strong) LRCTracks *model;
 
 @property(nonatomic) BOOL translated, roman, hideSource, largeReading;
@@ -263,7 +261,6 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     self.backgroundColor=[UIColor colorWithWhite:1 alpha:show ? 0.94 : 0.19];
     self.tintColor=show ? UIColor.blackColor : UIColor.whiteColor;
     self.accessibilityValue=show ? @"已开启" : @"未开启";
-    _rebinds=0;
     [self applyNative];
 }
 - (void)applyNative {
@@ -275,8 +272,9 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         if (!index[norm]) index[norm]=[NSMutableArray array];
         [index[norm] addObject:line[@"key"]];
     }
-    _lastBind=CACurrentMediaTime();
-    _boundLabels=[NSHashTable weakObjectsHashTable];
+    NSMutableDictionary *lookup=[NSMutableDictionary dictionary];
+    for (NSString *text in index) lookup[text]=[index[text] firstObject];
+    _keyByText=lookup;
     NSInteger count=0,matched=0,changed=0;
     for (UIView *scroll in host.subviews) {
         if (![scroll isKindOfClass:UIScrollView.class]) continue;
@@ -293,7 +291,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             if (key) { matched++; [keys removeObjectAtIndex:0]; }
             NSString *t=key && self.hasTranslation ? _model.translations[key] : nil;
             NSString *r=key && self.hasReading ? _model.readings[key] : nil;
-            if (t.length || r.length) [_boundLabels addObject:label];
+
             BOOL updated=renderLabel(label,t,r,_hideSource,_largeReading);
             if ([row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) {
                 UILabel *selected=[row accessibilitySelectedLyricLabel];
@@ -304,14 +302,7 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         }
     }
     if (changed) {
-        [UIView performWithoutAnimation:^{
-            CGRect b=host.bounds, probe=b;
-            probe.size.width+=0.5;
-            host.bounds=probe;
-            [host setNeedsLayout]; [host layoutIfNeeded];
-            host.bounds=b;
-            [host setNeedsLayout]; [host layoutIfNeeded];
-        }];
+        [host setNeedsLayout];
     }
     if (changed) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         NSInteger retained=0,clipped=0;
@@ -356,17 +347,20 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
 - (void)update {
     if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; }
     [self catalog];
-    if ((!self.hasTranslation && !self.hasReading) || !_model || CACurrentMediaTime()-_lastBind<0.6 || !self.window) return;
-    BOOL lost=!_boundLabels.count;
-    for (UILabel *l in _boundLabels) {
-        NSAttributedString *stored=objc_getAssociatedObject(l,&renderedKey);
-        if (!l.window || !stored || ![stored.string isEqual:l.text]) { lost=YES; break; }
-    }
-    if (!lost) { _rebinds=0; return; }
-    if (_rebinds>=3 && CACurrentMediaTime()-_lastBind<8) return;
-    _rebinds++;
-    event([NSString stringWithFormat:@"layout refresh bound=%lu",(unsigned long)_boundLabels.count]);
-    [self applyNative];
+}
+// Reapply on the affected native view before measurement, never on a scroll timer.
+- (void)bindRow:(UIView *)row {
+    if ((!self.hasTranslation && !self.hasReading) || _model!=tracks) return;
+    UILabel *label=[row accessibilityLyricLabel];
+    if (![label isKindOfClass:UILabel.class] || !label.text.length) return;
+    NSAttributedString *display=objc_getAssociatedObject(label,&renderedKey);
+    if (display && [display.string isEqual:label.text]) return;
+    NSString *text=normalized(sourceLabel(label).string);
+    NSString *key=_keyByText[text];
+    if (!key) return;
+    NSString *t=self.hasTranslation ? _model.translations[key] : nil;
+    NSString *r=self.hasReading ? _model.readings[key] : nil;
+    if (t.length || r.length) renderLabel(label,t,r,_hideSource,_largeReading);
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
@@ -397,6 +391,27 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
     [self configure]; [self generate];
 }
 @end
+static void bindNativeRow(UIView *row) {
+    UIView *host=row.superview.superview;
+    if (!host || !tracks || ![row respondsToSelector:@selector(accessibilityLyricLabel)]) return;
+    for (UIView *v in host.subviews) if (v.tag==786318 && [v isKindOfClass:LRCPanel.class]) {
+        [(LRCPanel *)v bindRow:row]; return;
+    }
+}
+%group NativeRows
+%hook JTNativeRow
+- (CGSize)sizeThatFits:(CGSize)size {
+    bindNativeRow((UIView *)self);
+    return %orig;
+}
+- (void)layoutSubviews {
+    bindNativeRow((UIView *)self);
+    %orig;
+    bindNativeRow((UIView *)self);
+}
+%end
+%end
+
 // Music reapplies the original styled text when its layout width or focus changes.
 // Only labels bound by applyNative carry a rendered value.
 %hook UILabel
@@ -406,9 +421,20 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
         if ([text.string isEqualToString:base.string]) {
             text=rendered;
-        } else if (![text.string isEqualToString:rendered.string]) {
+        } else if (text.length && ![text.string isEqualToString:rendered.string]) {
             objc_setAssociatedObject(self,&baseKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(self,&renderedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    %orig(text);
+}
+- (void)setText:(NSString *)text {
+    NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
+    if (rendered && text.length) {
+        NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
+        if ([text isEqualToString:base.string]) {
+            if (![self.attributedText.string isEqual:rendered.string]) self.attributedText=rendered;
+            return;
         }
     }
     %orig(text);
@@ -464,6 +490,11 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
             [prefs setBool:YES forKey:@"JTCaption.nativeRows1"];
         }
         %init;
+        Class row=NSClassFromString(@"MusicApplication.SyncedLyricsLineView");
+        if (row && [row instancesRespondToSelector:@selector(accessibilityLyricLabel)]) {
+            %init(NativeRows, JTNativeRow=row);
+            event(@"native row binding enabled");
+        }
         Class c=NSClassFromString(@"MSVLyricsTTMLParser");
         if (class_getInstanceMethod(c,NSSelectorFromString(@"initWithTTMLData:"))) {
             %init(XML);

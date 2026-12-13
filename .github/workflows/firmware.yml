@@ -1,0 +1,19 @@
+name: Firmware
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/firmware.yml', '.github/analyze.sh']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/analyze.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: symbols-23G90
+          path: report/

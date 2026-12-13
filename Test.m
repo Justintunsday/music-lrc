@@ -35,6 +35,14 @@ int main(void) { @autoreleasepool {
     NSData *data=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
     NSCAssert([CaptionClient decode:data count:1] && ![CaptionClient decode:data count:2],@"response validation");
     NSCAssert(![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"],@"opt in");
+    NSString *side=@"<tt xmlns:ttm='urn:test'><body><p begin='1.1s' end='3s'><span begin='1.1s' end='2s'>Hi</span> <span begin='2s' end='3s'>猫</span><span ttm:role='x-translation'>你好</span><span ttm:role='x-roman'>Hi mao</span><span ttm:role='x-bg'><span begin='1s' end='2s'>ah</span></span></p></body></tt>";
+    LRCTracks *local=[[LRCTracks alloc] initWithData:[side dataUsingEncoding:4]];
+    LRCTracks *native=[[LRCTracks alloc] initWithData:[@"<tt><body><p begin='1s' end='3s'>Hi,  猫!</p></body></tt>" dataUsingEncoding:4]];
+    NSCAssert(local.wordCount==2 && [local.lines.firstObject[@"text"] isEqual:@"Hi 猫"],@"isolate annotations");
+    NSCAssert([native mergeSupplement:local]==1 && native.wordCount==2 && [native.translations[@"jt-0"] isEqual:@"你好"] && [native.readings[@"jt-0"] isEqual:@"Hi mao"],@"merge");
+    NSArray *mapped=[native wordsForText:@"Hi, 猫!" time:2];
+    NSCAssert([mapped.lastObject[@"loc"] intValue]==4 && ![native wordsForText:@"Hi 猫" time:20],@"native text projection and seek");
+    NSCAssert(![native mergeSupplement:wr] && native.wordCount==2,@"reject unrelated content");
     NSCAssert([[CaptionClient normalizedKey:@"  Bearer demo\n"] isEqual:@"demo"] && ![CaptionClient normalizedKey:@"a b"],@"key formatting");
     CaptionClient *client=CaptionClient.shared;
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;

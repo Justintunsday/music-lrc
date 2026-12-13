@@ -5,5 +5,7 @@
 @property(nonatomic,copy) NSString *timing;
 @property(nonatomic) NSUInteger wordCount;
 - (instancetype)initWithData:(NSData *)data;
+- (NSUInteger)mergeSupplement:(LRCTracks *)other;
+- (NSArray *)wordsForText:(NSString *)text time:(double)time;
 - (NSDictionary *)at:(double)time;
 @end

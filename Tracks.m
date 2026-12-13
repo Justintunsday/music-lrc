@@ -9,6 +9,9 @@ static double stamp(NSString *s) {
     NSString *track, *key, *lang, *element;
     NSMutableString *buffer;
     double start, finish;
+    NSInteger specialDepth, nestedDepth;
+    NSString *role;
+    NSMutableString *alternative;
     double spanStart, spanEnd;
     NSUInteger spanLoc;
     NSMutableArray<NSDictionary *> *currentWords;
@@ -31,6 +34,14 @@ static double stamp(NSString *s) {
 }
 - (void)parser:(NSXMLParser *)p didStartElement:(NSString *)name namespaceURI:(NSString *)uri qualifiedName:(NSString *)q attributes:(NSDictionary *)a {
     NSString *n=[name componentsSeparatedByString:@":"].lastObject;
+    if (specialDepth) { specialDepth++; return; }
+    if ([n isEqual:@"span"] && !track && element) {
+        NSString *kind=a[@"ttm:role"] ?: a[@"role"];
+        if ([kind isEqual:@"x-translation"] || [kind isEqual:@"x-roman"] || [kind isEqual:@"x-bg"]) {
+            role=kind; specialDepth=1; alternative=[NSMutableString string]; return;
+        }
+        if (spanLoc!=NSNotFound) { nestedDepth++; return; }
+    }
     if ([n isEqual:@"tt"]) {
         NSString *t=a[@"itunes:timing"] ?: a[@"timing"];
         if (t.length) _timing=[t copy];
@@ -40,6 +51,7 @@ static double stamp(NSString *s) {
         element=n; buffer=[NSMutableString string];
         key=a[@"for"] ?: a[@"itunes:key"] ?: a[@"xml:id"] ?: a[@"key"];
         start=stamp(a[@"begin"]); finish=stamp(a[@"end"]);
+        if (!key.length && !track) key=[NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count];
         currentWords=!track ? [NSMutableArray array] : nil;
         spanLoc=NSNotFound; spanStart=-1; spanEnd=-1;
     } else if ([n isEqual:@"span"] && !track && element && a[@"begin"]) {
@@ -48,12 +60,24 @@ static double stamp(NSString *s) {
         spanLoc=buffer.length;
     } else if ([n isEqual:@"br"]) [buffer appendString:@"\n"];
 }
-- (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s { [buffer appendString:s]; }
+- (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s { if (specialDepth) [alternative appendString:s]; else [buffer appendString:s]; }
 - (void)parser:(NSXMLParser *)p didEndElement:(NSString *)name namespaceURI:(NSString *)uri qualifiedName:(NSString *)q {
     NSString *n=[name componentsSeparatedByString:@":"].lastObject;
+    if (specialDepth) {
+        if (--specialDepth==0) {
+            NSString *s=[alternative stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (s.length && key.length && ![role isEqual:@"x-bg"]) {
+                NSMutableDictionary *map=[role isEqual:@"x-roman"] ? _readings : _translations;
+                if (!map[key]) map[key]=s;
+            }
+            alternative=nil; role=nil;
+        }
+        return;
+    }
+    if ([n isEqual:@"span"] && nestedDepth) { nestedDepth--; return; }
     if ([n isEqual:@"span"] && !track && spanLoc!=NSNotFound) {
-        if (spanStart>=0 && buffer.length>spanLoc) {
-            double endT=spanEnd>spanStart ? spanEnd : (spanStart+0.25);
+        if (spanStart>=0 && spanEnd>spanStart && buffer.length>spanLoc) {
+            double endT=spanEnd;
             [currentWords addObject:@{@"start":@(spanStart),@"end":@(endT),@"loc":@(spanLoc),@"len":@(buffer.length-spanLoc)}];
         }
         spanLoc=NSNotFound; spanStart=-1; spanEnd=-1;
@@ -90,6 +114,94 @@ static double stamp(NSString *s) {
         buffer=nil; element=nil; currentWords=nil; spanLoc=NSNotFound;
     }
     if ([n isEqual:track]) track=nil;
+}
+
+// Compare whole graphemes, retaining UTF-16 ranges used by NSAttributedString.
+static NSString *foldLine(NSString *s, NSMutableArray *ranges) {
+    NSMutableString *out=[NSMutableString string];
+    [s enumerateSubstringsInRange:NSMakeRange(0,s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *g,NSRange r,NSRange unused,BOOL *stop){
+        if ([g rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location==NSNotFound) return;
+        NSString *part=g.precomposedStringWithCanonicalMapping.lowercaseString;
+        [out appendString:part];
+        if (ranges) for (NSUInteger i=0;i<part.length;i++) [ranges addObject:[NSValue valueWithRange:r]];
+    }];
+    return out;
+}
+static NSArray *project(NSDictionary *line,NSString *text) {
+    NSString *src=line[@"text"];
+    if ([src isEqual:text]) return line[@"words"];
+    NSMutableArray *a=[NSMutableArray array], *b=[NSMutableArray array];
+    NSString *left=foldLine(src,a), *right=foldLine(text,b);
+    if (!left.length || ![left isEqual:right]) return nil;
+    NSMutableArray *mapped=[NSMutableArray array];
+    NSUInteger i=0;
+    for (NSDictionary *word in line[@"words"]) {
+        NSUInteger start=[word[@"loc"] unsignedIntegerValue], end=start+[word[@"len"] unsignedIntegerValue];
+        while (i<a.count && [a[i] rangeValue].location<start) i++;
+        NSUInteger first=i;
+        while (i<a.count && [a[i] rangeValue].location<end) i++;
+        if (first==i) continue;
+        NSRange r=NSUnionRange([b[first] rangeValue],[b[i-1] rangeValue]);
+        [mapped addObject:@{@"start":word[@"start"],@"end":word[@"end"],@"loc":@(r.location),@"len":@(r.length)}];
+    }
+    return mapped;
+}
+- (NSUInteger)mergeSupplement:(LRCTracks *)other {
+    if (!_lines.count || !other.lines.count || other==self) return 0;
+    NSMutableDictionary *groups=[NSMutableDictionary dictionary];
+    for (NSDictionary *row in other.lines) {
+        NSString *name=foldLine(row[@"text"],nil);
+        if (!name.length) continue;
+        if (!groups[name]) groups[name]=[NSMutableArray array];
+        [groups[name] addObject:row];
+    }
+    NSMutableDictionary *pairs=[NSMutableDictionary dictionary];
+    for (NSUInteger i=0;i<_lines.count;i++) {
+        NSDictionary *line=_lines[i], *best=nil;
+        NSMutableArray *candidates=groups[foldLine(line[@"text"],nil)];
+        double distance=2.5;
+        for (NSDictionary *row in candidates) {
+            double gap=fabs([row[@"start"] doubleValue]-[line[@"start"] doubleValue]);
+            if (gap<distance) { distance=gap; best=row; }
+        }
+        if (best) { pairs[@(i)]=best; [candidates removeObjectIdenticalTo:best]; }
+    }
+    // A single common chorus or unrelated edition must not select a file.
+    if (pairs.count<MIN((NSUInteger)3,_lines.count) || pairs.count*2<_lines.count) return 0;
+    for (NSNumber *idx in pairs) {
+        NSDictionary *line=_lines[idx.unsignedIntegerValue], *extra=pairs[idx];
+        NSString *k=line[@"key"], *from=extra[@"key"];
+        if (!_translations[k] && other.translations[from]) _translations[k]=other.translations[from];
+        if (!_readings[k] && other.readings[from]) _readings[k]=other.readings[from];
+        if (line[@"words"] || !extra[@"words"]) continue;
+        NSArray *words=project(extra,line[@"text"]);
+        if (words.count) {
+            NSMutableDictionary *row=[line mutableCopy];
+            row[@"words"]=words;
+            _lines[idx.unsignedIntegerValue]=row;
+            _wordCount+=words.count;
+        }
+    }
+    return pairs.count;
+}
+- (NSArray *)wordsForText:(NSString *)text time:(double)time {
+    NSDictionary *best=nil;
+    double distance=3;
+    NSString *folded=nil;
+    for (NSDictionary *row in _lines) {
+        NSArray *words=row[@"words"];
+        if (!words.count) continue;
+        double start=[words.firstObject[@"start"] doubleValue], end=[words.lastObject[@"end"] doubleValue];
+        double gap=MAX(0,MAX(start-time,time-end));
+        if (gap>=distance) continue;
+        if (![row[@"text"] isEqual:text]) {
+            if (!folded) folded=foldLine(text,nil);
+            if (!folded.length || ![folded isEqual:foldLine(row[@"text"],nil)]) continue;
+        }
+        best=row; distance=gap;
+        if (!gap) break;
+    }
+    return best ? project(best,text) : nil;
 }
 - (NSDictionary *)at:(double)t {
     NSInteger lo=0, hi=_lines.count;

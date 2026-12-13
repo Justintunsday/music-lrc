@@ -24,6 +24,7 @@ static void refreshTime(void) {
     getInfo(dispatch_get_main_queue(), ^(NSDictionary *info){
         NSString *identifier=[info[@"kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] description] ?: info[@"kMRMediaRemoteNowPlayingInfoTitle"];
         if (identifier && ![item isEqual:identifier]) {
+            hasClock=NO;
             if (item && CFAbsoluteTimeGetCurrent()-parsed>2) { ++generation; tracks=nil; [CaptionClient.shared cancel]; }
             item=[identifier copy];
             event(@"now playing item changed");
@@ -37,7 +38,7 @@ static void refreshTime(void) {
             NSDate *ts=info[@"kMRMediaRemoteNowPlayingInfoTimestamp"];
             elapsedAt=[ts isKindOfClass:NSDate.class] ? [ts timeIntervalSinceReferenceDate] : CFAbsoluteTimeGetCurrent();
             NSNumber *rate=info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"];
-            playbackRate=[rate isKindOfClass:NSNumber.class] ? rate.doubleValue : 1.0;
+            playbackRate=[rate isKindOfClass:NSNumber.class] ? rate.doubleValue : 0.0;
             hasClock=YES;
         }
     });
@@ -381,16 +382,8 @@ static BOOL renderLabel(UILabel *label,NSString *translation,NSString *reading,B
         event(status);
         if (!data) return;
         LRCTracks *extra=[[LRCTracks alloc] initWithData:data];
-        NSMutableDictionary *map=[NSMutableDictionary dictionary];
-        for (NSDictionary *line in extra.lines) map[normalized(line[@"text"])]=line[@"key"];
-        NSInteger merged=0;
-        for (NSDictionary *line in current.lines) {
-            NSString *from=map[normalized(line[@"text"])], *to=line[@"key"];
-            if (!from) continue;
-            if (extra.translations[from]) { current.translations[to]=extra.translations[from]; merged++; }
-            if (extra.readings[from]) { current.readings[to]=extra.readings[from]; merged++; }
-        }
-        event([NSString stringWithFormat:@"catalog merged=%ld",(long)merged]);
+        NSUInteger merged=[current mergeSupplement:extra];
+        event([NSString stringWithFormat:@"catalog matched=%lu",(unsigned long)merged]);
         if (merged) [self configure];
     }];
 }
@@ -488,25 +481,14 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     NSValue *rangeVal=objc_getAssociatedObject(active,&sourceRangeKey);
     NSRange srcRange=rangeVal ? rangeVal.rangeValue : NSMakeRange(0, baseline.length);
     if (!srcRange.length || NSMaxRange(srcRange)>baseline.length) return;
-    NSString *srcNorm=normalized([baseline.string substringWithRange:srcRange]);
-    if (!srcNorm.length) return;
-    NSDictionary *best=nil;
-    double bestDist=1e9;
-    for (NSDictionary *line in model.lines) {
-        NSArray *words=line[@"words"];
-        if (!words.count) continue;
-        if (![normalized(line[@"text"]) isEqualToString:srcNorm]) continue;
-        double st=[line[@"start"] doubleValue], en=[line[@"end"] doubleValue];
-        double dist=(now>=st && (en<=st || now<=en)) ? 0 : MIN(fabs(now-st), fabs(now-en));
-        if (dist<bestDist) { bestDist=dist; best=line; if (dist==0) break; }
-    }
-    if (!best) return;
-    NSArray<NSDictionary *> *words=best[@"words"];
-    NSMutableString *sig=[NSMutableString stringWithFormat:@"%@:",best[@"key"]];
+    NSString *source=[baseline.string substringWithRange:srcRange];
+    NSArray<NSDictionary *> *words=[model wordsForText:source time:now];
+    if (!words.count) return;
+    NSMutableString *sig=[NSMutableString stringWithFormat:@"%lu:%.3f:",(unsigned long)source.hash,[words.firstObject[@"start"] doubleValue]];
     NSMutableArray<NSNumber *> *alphas=[NSMutableArray arrayWithCapacity:words.count];
     for (NSDictionary *w in words) {
         double st=[w[@"start"] doubleValue], en=[w[@"end"] doubleValue];
-        double p=now>=en ? 1.0 : (now<=st ? 0.0 : (now-st)/MAX(0.05, en-st));
+        double p=now>=en ? 1.0 : (now<=st ? 0.0 : (now-st)/(en-st));
         NSInteger step=(NSInteger)llround(p*12.0);
         [sig appendFormat:@"%ld,",(long)step];
         [alphas addObject:@(0.42+0.58*(step/12.0))];
@@ -515,7 +497,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     if ([prev isEqualToString:sig]) return;
     objc_setAssociatedObject(active,&wordStateKey,sig,OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSMutableAttributedString *painted=[baseline mutableCopy];
-    [painted addAttribute:NSForegroundColorAttributeName value:[UIColor colorWithWhite:1.0 alpha:0.42] range:srcRange];
+
     for (NSUInteger i=0;i<words.count;i++) {
         NSDictionary *w=words[i];
         NSUInteger loc=srcRange.location+[w[@"loc"] unsignedIntegerValue];
@@ -525,8 +507,14 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
         [painted addAttribute:NSForegroundColorAttributeName value:[UIColor colorWithWhite:1.0 alpha:alphas[i].doubleValue] range:NSMakeRange(loc,len)];
     }
     inWordPaint=YES;
-    active.attributedText=painted;
-    inWordPaint=NO;
+    @try { active.attributedText=painted; } @finally { inWordPaint=NO; }
+    static CFTimeInterval lastReport;
+    static NSUInteger paints;
+    paints++;
+    if (CACurrentMediaTime()-lastReport>5) {
+        event([NSString stringWithFormat:@"word paints=%lu segments=%lu rate=%.1f",(unsigned long)paints,(unsigned long)words.count,playbackRate]);
+        lastReport=CACurrentMediaTime(); paints=0;
+    }
 }
 // Music assigns the selected label after attaching it to the row.
 // Render using the selected label's own attributedText so its bright white highlight styling is preserved.
@@ -605,6 +593,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
 }
 - (void)setAttributedText:(NSAttributedString *)text {
     if (inWordPaint) { %orig(text); return; }
+    if (objc_getAssociatedObject(self,&wordStateKey)) objc_setAssociatedObject(self,&wordStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSAttributedString *rendered=objc_getAssociatedObject(self,&renderedKey);
     if (rendered) {
         NSAttributedString *base=objc_getAssociatedObject(self,&baseKey);
@@ -646,6 +635,14 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
                 event([NSString stringWithFormat:@"lines=%lu words=%lu timing=%@ translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.wordCount,r.timing.length ? r.timing : @"none",(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
+                // An optional local timing file is read only on TTML loads, outside the UI thread.
+                NSString *file=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/JTTrackCaption/supplement.ttml"];
+                NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil];
+                if (r && [attrs.fileType isEqual:NSFileTypeRegular] && attrs.fileSize>0 && attrs.fileSize<=4000000) {
+                    LRCTracks *extra=[[LRCTracks alloc] initWithData:[NSData dataWithContentsOfFile:file]];
+                    NSUInteger hits=[r mergeSupplement:extra];
+                    event([NSString stringWithFormat:@"local TTML lines=%lu matched=%lu words=%lu translations=%lu readings=%lu",(unsigned long)extra.lines.count,(unsigned long)hits,(unsigned long)r.wordCount,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{

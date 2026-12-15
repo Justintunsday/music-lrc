@@ -37,11 +37,14 @@ jobs:
           mkdir -p packages/arm64e
           for unit in Tweak Tracks CaptionClient; do
             clang-22 -target arm64e-apple-ios16.0 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" \
-              -I"$THEOS/include" -F"$THEOS/lib" -fobjc-arc -fblocks -O2 -fptrauth-objc-class-ro \
+              -I"$THEOS/vendor/include" -F"$THEOS/vendor/lib" -fobjc-arc -fblocks -O2 -fptrauth-objc-class-ro \
               -c "$unit.m" -o "packages/arm64e/$unit.o"
           done
-          cd packages && shasum -a 256 *.deb arm64e/*.o > SHA256SUMS
+          mkdir -p packages/CydiaSubstrate.framework
+          cp "$THEOS/vendor/lib/iphone/rootless/CydiaSubstrate.framework/CydiaSubstrate.tbd" packages/CydiaSubstrate.framework/
+          cp .github/finish-native.sh packages/
+          cd packages && shasum -a 256 *.deb arm64e/*.o CydiaSubstrate.framework/*.tbd > SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
-          name: MusicLRC
+          name: MusicLRC-link-inputs
           path: packages/

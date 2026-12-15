@@ -689,7 +689,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
                 if (r && !r.wordCount) {
                     NSString *dir=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/JTTrackCaption/AMLL"];
                     NSUInteger hits=[r mergeAMLLFromDirectory:dir catalogID:requestedSong];
-                    event([NSString stringWithFormat:@"AMLL offline matched=%lu words=%lu",(unsigned long)hits,(unsigned long)r.wordCount]);
+                    event([NSString stringWithFormat:@"AMLL offline matched=%lu words=%lu translations=%lu readings=%lu",(unsigned long)hits,(unsigned long)r.wordCount,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
                 }
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
@@ -697,7 +697,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
                         if (tracks!=r || ![result respondsToSelector:NSSelectorFromString(@"lyricsInfo")]) return;
                         NSUInteger before=r.translations.count;
                         includeNative([result valueForKey:@"lyricsInfo"],r);
-                        if (r.translations.count!=before) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:r];
+                        if (r.translations.count!=before || (r.amllTiming && r.translations.count)) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:r];
                     });
                 } });
             });
@@ -723,6 +723,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     @autoreleasepool {
         if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.Music"]) return;
         NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+        [prefs registerDefaults:@{@"JTCaption.translated":@YES, @"JTCaption.roman":@YES, @"JTCaption.largeReading":@YES, @"JTCaption.hideSource":@NO}];
         if (localOnly()) {
             [prefs setBool:NO forKey:@"JTCaption.consent"];
             event(@"local verification: LLM disabled");

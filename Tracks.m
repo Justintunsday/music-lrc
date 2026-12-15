@@ -295,8 +295,7 @@ static NSArray *project(NSDictionary *line,NSString *text) {
         NSString *file=[dir stringByAppendingPathComponent:[code stringByAppendingString:@".ttml"]];
         LRCTracks *extra=[[LRCTracks alloc] initWithData:[NSData dataWithContentsOfFile:file]];
         if (!extra.wordCount) continue;
-        // Keep native translations and readings. Only import timing.
-        [extra.translations removeAllObjects]; [extra.readings removeAllObjects];
+        // mergeSupplement fills gaps only, preserving translations and readings already present.
         NSUInteger hits=[self mergeSupplement:extra];
         if (hits && self.wordCount) { _amllTiming=YES; return hits; }
     }

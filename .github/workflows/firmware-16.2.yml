@@ -1,0 +1,20 @@
+name: Firmware 16.2
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/firmware-16.2.yml', '.github/analyze-16.2.sh']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n .github/analyze-16.2.sh
+      - run: bash .github/analyze-16.2.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: symbols-20C65
+          path: report/

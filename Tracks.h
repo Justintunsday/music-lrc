@@ -8,4 +8,6 @@
 - (NSUInteger)mergeSupplement:(LRCTracks *)other;
 - (NSArray *)wordsForText:(NSString *)text time:(double)time;
 - (NSDictionary *)at:(double)time;
+@property(nonatomic,readonly) BOOL amllTiming;
+- (NSUInteger)mergeAMLLFromDirectory:(NSString *)dir catalogID:(NSString *)song;
 @end

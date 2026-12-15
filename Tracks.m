@@ -258,5 +258,50 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     NSDictionary *line=_lines[lo-1];
     return [line[@"end"] doubleValue]>0 && [line[@"end"] doubleValue]<=t ? nil : line;
 }
+
+// Community timing stays on device. Verify the actual line text and time before using it.
+// Source: https://github.com/amll-dev/amll-ttml-db
+- (NSUInteger)mergeAMLLFromDirectory:(NSString *)dir catalogID:(NSString *)song {
+    if (self.wordCount || self.lines.count<3 || !dir.length) return 0;
+    NSString *path=[dir stringByAppendingPathComponent:@"index.json"];
+    NSData *data=[NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+    if (!data.length || data.length>16000000) return 0;
+    NSDictionary *index=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![index isKindOfClass:NSDictionary.class]) return 0;
+    NSDictionary *ids=index[@"ids"], *anchors=index[@"lines"];
+    if (![ids isKindOfClass:NSDictionary.class] || ![anchors isKindOfClass:NSDictionary.class]) return 0;
+    NSMutableOrderedSet *candidates=[NSMutableOrderedSet orderedSet];
+    if (song.length && [ids[song] isKindOfClass:NSString.class]) [candidates addObject:ids[song]];
+    NSCountedSet *votes=[NSCountedSet set];
+    NSMutableSet *seen=[NSMutableSet set];
+    for (NSDictionary *line in self.lines) {
+        NSString *key=foldLine(line[@"text"],nil);
+        if (!key.length || [seen containsObject:key]) continue;
+        [seen addObject:key];
+        NSArray *matches=anchors[key];
+        if (![matches isKindOfClass:NSArray.class] || matches.count>24) continue;
+        for (id code in matches) if ([code isKindOfClass:NSString.class]) [votes addObject:code];
+    }
+    NSArray *ranked=[votes.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        NSUInteger x=[votes countForObject:a], y=[votes countForObject:b];
+        return x==y ? [b compare:a] : (x>y ? NSOrderedAscending : NSOrderedDescending);
+    }];
+    for (NSString *code in ranked) {
+        if (candidates.count>=5 || [votes countForObject:code]<3) break;
+        [candidates addObject:code];
+    }
+    for (NSString *code in candidates) {
+        if (!code.length || code.length>8 || [code rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location!=NSNotFound) continue;
+        NSString *file=[dir stringByAppendingPathComponent:[code stringByAppendingString:@".ttml"]];
+        LRCTracks *extra=[[LRCTracks alloc] initWithData:[NSData dataWithContentsOfFile:file]];
+        if (!extra.wordCount) continue;
+        // Keep native translations and readings. Only import timing.
+        [extra.translations removeAllObjects]; [extra.readings removeAllObjects];
+        NSUInteger hits=[self mergeSupplement:extra];
+        if (hits && self.wordCount) { _amllTiming=YES; return hits; }
+    }
+    return 0;
+}
+
 @end
 

@@ -6,7 +6,7 @@
 
 static LRCTracks *tracks;
 static BOOL localOnly(void) {
-    return YES; // Native TTML verification build. Only Music supplies lyrics.
+    return YES; // Native TTML verification build. Native text with optional offline AMLL timing.
 }
 static void event(NSString *message);
 static NSUInteger generation;
@@ -276,7 +276,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
 }
 - (UIMenu *)llmMenu {
     if (localOnly()) {
-        UIAction *note=[UIAction actionWithTitle:@"本地验证 · LLM 已停用" image:nil identifier:nil handler:^(UIAction *a){}];
+        UIAction *note=[UIAction actionWithTitle:(tracks.amllTiming ? @"AMLL 社区逐字 · LLM 已停用" : @"原生歌词 · LLM 已停用") image:nil identifier:nil handler:^(UIAction *a){}];
         note.attributes=UIMenuElementAttributesDisabled;
         return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[note]];
     }
@@ -681,11 +681,16 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
     if (result && [data isKindOfClass:NSData.class]) {
         NSData *copy=[data copy];
         dispatch_async(dispatch_get_main_queue(), ^{
-            parsed=CFAbsoluteTimeGetCurrent(); NSUInteger rev=++generation;
+            parsed=CFAbsoluteTimeGetCurrent(); NSUInteger rev=++generation; NSString *requestedSong=[catalogID copy];
             tracks=nil; [CaptionClient.shared cancel];
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
                 event([NSString stringWithFormat:@"lines=%lu words=%lu timing=%@ translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.wordCount,r.timing.length ? r.timing : @"none",(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
+                if (r && !r.wordCount) {
+                    NSString *dir=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/JTTrackCaption/AMLL"];
+                    NSUInteger hits=[r mergeAMLLFromDirectory:dir catalogID:requestedSong];
+                    event([NSString stringWithFormat:@"AMLL offline matched=%lu words=%lu",(unsigned long)hits,(unsigned long)r.wordCount]);
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{

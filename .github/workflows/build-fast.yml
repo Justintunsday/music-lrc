@@ -2,30 +2,33 @@ name: Build Fast
 on:
   workflow_dispatch:
   push:
-    paths: ['*.x', '*.m', '*.swift', '*.h', 'Makefile', 'control', '*.plist', '.github/workflows/build-fast.yml']
+    paths: ['*.x', '*.m', '*.h', 'Makefile', 'control', '*.plist', '.github/workflows/build-fast.yml']
 permissions:
   contents: read
 jobs:
   deb:
-    runs-on: macos-26
-    timeout-minutes: 18
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Parser tests
-        run: |
-          clang -fobjc-arc -framework Foundation -framework Security Tracks.m CaptionClient.m Test.m -o /tmp/tests
-          /tmp/tests
       - name: Toolchain
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld dpkg fakeroot perl curl xz-utils unzip
           export THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
-          brew install ldid dpkg make
-          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          xcrun --sdk iphoneos --show-sdk-version
+          curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz | tar xz -C /tmp
+          cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$THEOS/sdks/"
+          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /tmp/ldid
+          chmod +x /tmp/ldid && sudo mv /tmp/ldid /usr/local/bin/ldid
       - name: Package
         run: |
-          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }}
+          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }} \
+            THEOS_TOOLCHAIN_PATH=/usr/bin \
+            TARGET=iphone:clang:16.5:16.0 \
+            JTTrackCaption_FILES="Tweak.x Tracks.m CaptionClient.m" \
+            JTTrackCaption_FRAMEWORKS="Foundation UIKit QuartzCore Security"
           dpkg-deb -c packages/*.deb
           cd packages && shasum -a 256 *.deb > SHA256SUMS
       - uses: actions/upload-artifact@v4

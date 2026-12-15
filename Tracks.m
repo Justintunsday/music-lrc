@@ -275,10 +275,10 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     NSCountedSet *votes=[NSCountedSet set];
     NSMutableSet *seen=[NSMutableSet set];
     for (NSDictionary *line in self.lines) {
-        NSString *key=foldLine(line[@"text"],nil);
-        if (!key.length || [seen containsObject:key]) continue;
-        [seen addObject:key];
-        NSArray *matches=anchors[key];
+        NSString *anchorKey=foldLine(line[@"text"],nil);
+        if (!anchorKey.length || [seen containsObject:anchorKey]) continue;
+        [seen addObject:anchorKey];
+        NSArray *matches=anchors[anchorKey];
         if (![matches isKindOfClass:NSArray.class] || matches.count>24) continue;
         for (id code in matches) if ([code isKindOfClass:NSString.class]) [votes addObject:code];
     }

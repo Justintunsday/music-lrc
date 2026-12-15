@@ -146,6 +146,47 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     }
     return mapped;
 }
+// A second pass for small transcription differences, only after the track
+// has passed the exact-text and time checks. Keep original TTML timestamps.
+static NSDictionary *alignedPart(NSString *candidate, NSArray *segments, NSArray *keys, NSString *nativeText) {
+    NSMutableArray *src=[NSMutableArray array], *dst=[NSMutableArray array];
+    NSString *a=foldLine(candidate,src), *b=foldLine(nativeText,dst);
+    NSUInteger m=a.length,n=b.length;
+    if (MIN(m,n)<10 || MAX(m,n)>220 || MIN(m,n)*5<MAX(m,n)*4) return nil;
+    // Longest common subsequence, retaining the original UTF-16 positions.
+    NSUInteger stride=n+1;
+    NSMutableData *storage=[NSMutableData dataWithLength:(m+1)*stride];
+    uint8_t *d=storage.mutableBytes;
+    for (NSUInteger i=1;i<=m;i++) for (NSUInteger j=1;j<=n;j++)
+        d[i*stride+j]=[a characterAtIndex:i-1]==[b characterAtIndex:j-1] ?
+            1+d[(i-1)*stride+j-1] : MAX(d[(i-1)*stride+j],d[i*stride+j-1]);
+    NSUInteger common=d[m*stride+n];
+    if (common*5<MAX(m,n)*4) return nil;
+    NSUInteger map[220]={0};
+    for (NSUInteger i=m,j=n;i && j;) {
+        if ([a characterAtIndex:i-1]==[b characterAtIndex:j-1]) { map[i-1]=j; i--; j--; }
+        else if (d[(i-1)*stride+j]>=d[i*stride+j-1]) i--;
+        else j--;
+    }
+    NSMutableArray *mapped=[NSMutableArray array];
+    NSUInteger pos=0,covered=0;
+    for (NSDictionary *word in segments) {
+        NSUInteger lo=[word[@"loc"] unsignedIntegerValue], hi=lo+[word[@"len"] unsignedIntegerValue];
+        while (pos<m && [src[pos] rangeValue].location<lo) pos++;
+        NSUInteger first=pos;
+        while (pos<m && [src[pos] rangeValue].location<hi) pos++;
+        if (pos==first || !map[first]) continue;
+        BOOL intact=YES;
+        for (NSUInteger j=first+1;j<pos;j++) if (map[j]!=map[first]+j-first) { intact=NO; break; }
+        if (!intact) continue;
+        NSRange range=NSUnionRange([dst[map[first]-1] rangeValue],[dst[map[pos-1]-1] rangeValue]);
+        [mapped addObject:@{@"start":word[@"start"],@"end":word[@"end"],@"loc":@(range.location),@"len":@(range.length)}];
+        covered+=pos-first;
+    }
+    if (mapped.count<2 || covered*2<n) return nil;
+    return @{@"text":nativeText,@"words":mapped,@"parts":[keys copy],@"score":@(2.0*common/(m+n))};
+}
+
 - (NSUInteger)mergeSupplement:(LRCTracks *)other {
     if (!_lines.count || !other.lines.count || other==self) return 0;
     NSMutableDictionary *groups=[NSMutableDictionary dictionary];
@@ -206,6 +247,37 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     }
     // A single common chorus or unrelated edition must not select a file.
     if (pairs.count<MIN((NSUInteger)3,_lines.count) || pairs.count*2<_lines.count) return 0;
+    if (pairs.count>=3 && pairs.count<_lines.count) {
+        for (NSUInteger i=0;i<_lines.count;i++) {
+            if (pairs[@(i)]) continue;
+            NSDictionary *line=_lines[i], *best=nil;
+            NSRange selected=NSMakeRange(0,0);
+            double t=[line[@"start"] doubleValue], stop=[line[@"end"] doubleValue];
+            for (NSUInteger j=0;j<other.lines.count;j++) {
+                if ([used containsIndex:j] || fabs([other.lines[j][@"start"] doubleValue]-t)>2.0) continue;
+                NSMutableString *joined=[NSMutableString string];
+                NSMutableArray *segments=[NSMutableArray array], *keys=[NSMutableArray array];
+                for (NSUInteger k=j;k<MIN(j+4,other.lines.count);k++) {
+                    NSDictionary *part=other.lines[k];
+                    if ([used containsIndex:k] || !part[@"key"] || (stop>t && [part[@"start"] doubleValue]>=stop+0.5)) break;
+                    for (NSDictionary *word in part[@"words"]) {
+                        NSMutableDictionary *shifted=[word mutableCopy];
+                        shifted[@"loc"]=@(joined.length+[word[@"loc"] unsignedIntegerValue]);
+                        [segments addObject:shifted];
+                    }
+                    [joined appendString:part[@"text"]];
+                    [keys addObject:part[@"key"]];
+                    NSDictionary *match=alignedPart(joined,segments,keys,line[@"text"]);
+                    if ([match[@"score"] doubleValue]>[best[@"score"] doubleValue]) {
+                        best=match;
+                        selected=NSMakeRange(j,k-j+1);
+                    }
+                }
+            }
+            if (best) { pairs[@(i)]=best; [used addIndexesInRange:selected]; }
+        }
+    }
+
     for (NSNumber *idx in pairs) {
         NSDictionary *line=_lines[idx.unsignedIntegerValue], *extra=pairs[idx];
         NSString *k=line[@"key"], *from=extra[@"key"];

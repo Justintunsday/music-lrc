@@ -7,21 +7,14 @@ permissions:
   contents: read
 jobs:
   deb:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo6
-          sudo apt-get install -y -qq libxml2 || sudo apt-get install -y -qq libxml2t64 || sudo apt-get install -y -qq libxml2-16 || true
-          sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5
-          if ! ldconfig -p | grep -q libxml2.so.2; then
-            XML=$(find /lib /usr/lib -name 'libxml2.so*' 2>/dev/null | head -n 1)
-            test -n "$XML" && sudo ln -sf "$XML" /usr/lib/x86_64-linux-gnu/libxml2.so.2
-          fi
-          sudo ldconfig
+          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo5 libxml2
           export THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
@@ -31,7 +24,7 @@ jobs:
           cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$THEOS/sdks/"
       - name: Package
         run: |
-          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }} \
+          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.31+native.${{ github.run_number }} \
             TARGET=iphone:clang:16.5:16.0 \
             JTTrackCaption_FILES="Tweak.x Tracks.m CaptionClient.m" \
             JTTrackCaption_FRAMEWORKS="Foundation UIKit QuartzCore Security"

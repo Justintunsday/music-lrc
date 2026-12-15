@@ -6,7 +6,7 @@
 
 static LRCTracks *tracks;
 static BOOL localOnly(void) {
-    return [NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.localOnly"];
+    return YES; // Native TTML verification build. Only Music supplies lyrics.
 }
 static void event(NSString *message);
 static NSUInteger generation;
@@ -67,110 +67,7 @@ static void event(NSString *message) {
 - (UILabel *)accessibilityLyricLabel;
 - (UILabel *)accessibilitySelectedLyricLabel;
 + (void)fetch:(NSString *)song completion:(void (^)(NSData *,NSString *))completion;
-- (long long)songAdamID;
-+ (id)activeAccount;
-- (id)initWithIdentity:(id)identity;
-- (id)initWithURLRequest:(NSURLRequest *)request requestContext:(id)context;
-+ (id)defaultSession;
-- (void)enqueueDataRequest:(id)request withCompletionHandler:(void (^)(id response, NSError *error))completion;
-- (NSString *)stringForBagKey:(NSString *)key;
-- (NSDictionary *)dictionaryForBagKey:(NSString *)key;
-- (NSData *)bodyData;
-- (NSURLResponse *)urlResponse;
 @end
-
-static LRCTracks *syllableSupplement;
-static long long syllableAdamID;
-static id savedMKContext;
-static void fetchSyllableLyrics(long long adamID, id storeURLBag) {
-    if (adamID<=0) return;
-    static long long lastRequestedID;
-    static CFAbsoluteTime lastRequestedAt;
-    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
-    if (adamID==lastRequestedID && now-lastRequestedAt<5) return;
-    lastRequestedID=adamID; lastRequestedAt=now;
-
-    Class reqCls=NSClassFromString(@"ICMusicKitURLRequest");
-    Class ctxCls=NSClassFromString(@"ICMusicKitRequestContext");
-    Class sessCls=NSClassFromString(@"ICURLSessionManager");
-    if (!reqCls || !ctxCls || !sessCls) {
-        event(@"syllable: ICMusicKit classes missing");
-        return;
-    }
-    NSString *country=nil;
-    if ([storeURLBag respondsToSelector:@selector(stringForBagKey:)]) {
-        country=[storeURLBag stringForBagKey:@"countryCode"];
-    }
-    if (![country isKindOfClass:NSString.class] || country.length!=2) {
-        country=[NSLocale.currentLocale objectForKey:NSLocaleCountryCode] ?: @"us";
-    }
-    NSString *lang=NSLocale.preferredLanguages.firstObject ?: @"en-US";
-    NSURLComponents *parts=[NSURLComponents new];
-    parts.scheme=@"https";
-    parts.host=@"amp-api.music.apple.com";
-    parts.path=[NSString stringWithFormat:@"/v1/catalog/%@/songs/%lld/syllable-lyrics",country.lowercaseString,adamID];
-    parts.queryItems=@[[NSURLQueryItem queryItemWithName:@"l" value:lang]];
-    NSURL *url=parts.URL;
-    if (!url) return;
-
-    id ctx=savedMKContext;
-    if (!ctx) {
-        Class idCls=NSClassFromString(@"ICUserIdentity");
-        Class devCls=NSClassFromString(@"ICDeveloperTokenDefaultProvider");
-        id identity=[idCls respondsToSelector:@selector(activeAccount)] ? [idCls activeAccount] : nil;
-        SEL sharedSel=NSSelectorFromString(@"sharedProvider");
-        id devProv=[devCls respondsToSelector:sharedSel] ? ((id (*)(id,SEL))objc_msgSend)(devCls, sharedSel) : (devCls ? [devCls new] : nil);
-        SEL initBlock=NSSelectorFromString(@"initWithBlock:");
-        if ([ctxCls instancesRespondToSelector:initBlock]) {
-            void (^builder)(id)=^(id b) {
-                if (identity && [b respondsToSelector:NSSelectorFromString(@"setIdentity:")]) [b setValue:identity forKey:@"identity"];
-                if (devProv && [b respondsToSelector:NSSelectorFromString(@"setDeveloperTokenProvider:")]) [b setValue:devProv forKey:@"developerTokenProvider"];
-                if ([b respondsToSelector:NSSelectorFromString(@"setPersonalizationMethod:")]) [b setValue:@(1) forKey:@"personalizationMethod"];
-            };
-            ctx=((id (*)(id,SEL,id))objc_msgSend)([ctxCls alloc], initBlock, builder);
-        }
-    }
-    if (!ctx) {
-        event(@"syllable: no ICMusicKitRequestContext");
-        return;
-    }
-    id req=[[reqCls alloc] initWithURLRequest:[NSURLRequest requestWithURL:url] requestContext:ctx];
-    id sess=[sessCls respondsToSelector:@selector(defaultSession)] ? [sessCls defaultSession] : nil;
-    if (!req || !sess || ![sess respondsToSelector:@selector(enqueueDataRequest:withCompletionHandler:)]) {
-        event(@"syllable: session unavailable");
-        return;
-    }
-    NSUInteger rev=generation;
-    [sess enqueueDataRequest:req withCompletionHandler:^(id response, NSError *error) {
-        NSHTTPURLResponse *http=[response respondsToSelector:@selector(urlResponse)] ? (NSHTTPURLResponse *)[response urlResponse] : nil;
-        NSInteger code=[http isKindOfClass:NSHTTPURLResponse.class] ? http.statusCode : 0;
-        NSData *body=[response respondsToSelector:@selector(bodyData)] ? [response bodyData] : nil;
-        if (error || code!=200 || !body.length) {
-            event([NSString stringWithFormat:@"syllable MK HTTP %ld err=%ld len=%lu savedCtx=%d",(long)code,(long)error.code,(unsigned long)body.length,savedMKContext!=nil]);
-            return;
-        }
-        id json=[NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
-        NSArray *rows=[json isKindOfClass:NSDictionary.class] ? json[@"data"] : nil;
-        NSDictionary *attrs=[rows isKindOfClass:NSArray.class] && [rows.firstObject isKindOfClass:NSDictionary.class] ? rows.firstObject[@"attributes"] : nil;
-        NSString *ttml=[attrs isKindOfClass:NSDictionary.class] ? (attrs[@"ttmlLocalizations"] ?: attrs[@"ttml"]) : nil;
-        if (![ttml isKindOfClass:NSString.class] || !ttml.length) {
-            event([NSString stringWithFormat:@"syllable MK HTTP 200 no ttml keys=%lu",(unsigned long)attrs.count]);
-            return;
-        }
-        LRCTracks *extra=[[LRCTracks alloc] initWithData:[ttml dataUsingEncoding:NSUTF8StringEncoding]];
-        event([NSString stringWithFormat:@"syllable MK HTTP 200 lines=%lu words=%lu timing=%@ tr=%lu rd=%lu",(unsigned long)extra.lines.count,(unsigned long)extra.wordCount,extra.timing.length ? extra.timing : @"none",(unsigned long)extra.translations.count,(unsigned long)extra.readings.count]);
-        if (!extra.wordCount && !extra.translations.count && !extra.readings.count) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            syllableAdamID=adamID;
-            syllableSupplement=extra;
-            if (tracks && (generation==rev || [catalogID longLongValue]==adamID)) {
-                NSUInteger hits=[tracks mergeSupplement:extra];
-                event([NSString stringWithFormat:@"syllable merged=%lu totalWords=%lu",(unsigned long)hits,(unsigned long)tracks.wordCount]);
-                if (hits) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:tracks];
-            }
-        });
-    }];
-}
 
 static NSString *normalized(NSString *text) {
     return [[[text ?: @"" lowercaseString] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
@@ -789,18 +686,6 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
                 event([NSString stringWithFormat:@"lines=%lu words=%lu timing=%@ translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.wordCount,r.timing.length ? r.timing : @"none",(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
-                // An optional local timing file is read only on TTML loads, outside the UI thread.
-                NSString *file=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/JTTrackCaption/supplement.ttml"];
-                NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:file error:nil];
-                if (r && [attrs.fileType isEqual:NSFileTypeRegular] && attrs.fileSize>0 && attrs.fileSize<=4000000) {
-                    LRCTracks *extra=[[LRCTracks alloc] initWithData:[NSData dataWithContentsOfFile:file]];
-                    NSUInteger hits=[r mergeSupplement:extra];
-                    event([NSString stringWithFormat:@"local TTML lines=%lu matched=%lu words=%lu translations=%lu readings=%lu",(unsigned long)extra.lines.count,(unsigned long)hits,(unsigned long)r.wordCount,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
-                }
-                if (r && syllableSupplement) {
-                    NSUInteger syHits=[r mergeSupplement:syllableSupplement];
-                    if (syHits) event([NSString stringWithFormat:@"syllable pre-merged=%lu words=%lu",(unsigned long)syHits,(unsigned long)r.wordCount]);
-                }
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
@@ -814,30 +699,6 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
         });
     }
     return result;
-}
-%end
-%end
-
-%group MusicKitAuth
-%hook ICMusicKitURLRequest
-- (id)initWithURLRequest:(NSURLRequest *)urlRequest requestContext:(id)context {
-    if (context && [urlRequest.URL.host containsString:@"music.apple.com"]) {
-        savedMKContext=context;
-    }
-    return %orig;
-}
-%end
-%end
-
-%group StoreLyrics
-%hook MPStoreLyricsRequestOperation
-- (void)_enqueueOperationWithURL:(NSURL *)url storeURLBag:(id)bag allowingAuthentication:(BOOL)allow {
-    event([NSString stringWithFormat:@"storeLyrics host=%@ mkOp=%d",url.host ?: @"nil",NSClassFromString(@"MPStoreLyricsMusicKitRequestOperation")!=nil]);
-    %orig;
-    id op=(id)self;
-    if ([op respondsToSelector:@selector(songAdamID)]) {
-        fetchSyllableLyrics([op songAdamID], bag);
-    }
 }
 %end
 %end
@@ -875,16 +736,6 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
         if (row && [row instancesRespondToSelector:@selector(accessibilityLyricLabel)]) {
             %init(NativeRows, JTNativeRow=row);
             event(@"native row binding enabled");
-        }
-        Class mkReq=NSClassFromString(@"ICMusicKitURLRequest");
-        if (mkReq && [mkReq instancesRespondToSelector:NSSelectorFromString(@"initWithURLRequest:requestContext:")]) {
-            %init(MusicKitAuth);
-            event(@"musickit auth hook enabled");
-        }
-        Class lyricsOp=NSClassFromString(@"MPStoreLyricsRequestOperation");
-        if (lyricsOp && [lyricsOp instancesRespondToSelector:NSSelectorFromString(@"_enqueueOperationWithURL:storeURLBag:allowingAuthentication:")]) {
-            %init(StoreLyrics);
-            event(@"store lyrics hook enabled");
         }
         Class c=NSClassFromString(@"MSVLyricsTTMLParser");
         if (class_getInstanceMethod(c,NSSelectorFromString(@"initWithTTMLData:"))) {

@@ -14,18 +14,17 @@ jobs:
       - name: Toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld dpkg fakeroot perl curl xz-utils unzip
+          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo6
           export THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/toolchain/linux/iphone"
+          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma | tar --lzma -xf - -C "$THEOS/toolchain/linux/iphone" --strip-components=1
           curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz | tar xz -C /tmp
           cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$THEOS/sdks/"
-          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o /tmp/ldid
-          chmod +x /tmp/ldid && sudo mv /tmp/ldid /usr/local/bin/ldid
       - name: Package
         run: |
           make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }} \
-            THEOS_TOOLCHAIN_PATH=/usr/bin \
             TARGET=iphone:clang:16.5:16.0 \
             JTTrackCaption_FILES="Tweak.x Tracks.m CaptionClient.m" \
             JTTrackCaption_FRAMEWORKS="Foundation UIKit QuartzCore Security"

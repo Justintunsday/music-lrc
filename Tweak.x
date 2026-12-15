@@ -6,7 +6,7 @@
 
 static LRCTracks *tracks;
 static BOOL localOnly(void) {
-    return YES; // Native TTML verification build. Native text with optional offline AMLL timing.
+    return [NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.localOnly"];
 }
 static void event(NSString *message);
 static NSUInteger generation;
@@ -242,6 +242,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     LRCTracks *current=_model;
     if (!current || !self.window) return;
     if ([CaptionClient.shared restoreCached:current]) {
+        event([NSString stringWithFormat:@"LLM cached translations=%lu readings=%lu",(unsigned long)current.translations.count,(unsigned long)current.readings.count]);
         self.status=@"已读取本地译文";
         if (![NSUserDefaults.standardUserDefaults objectForKey:@"JTCaption.translated"]) self.translated=YES;
         [self configure];
@@ -252,6 +253,18 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     [CaptionClient.shared generate:current completion:^(NSString *status){
         LRCPanel *panel=weakSelf;
         if (!panel || current!=tracks) return;
+        NSString *phase=@"failed";
+        if ([status hasPrefix:@"生成完成"]) phase=@"completed";
+        else if ([status hasPrefix:@"正在生成"]) phase=@"pending";
+        else if ([status hasPrefix:@"已读取"]) phase=@"cached";
+        else if ([status hasPrefix:@"已使用"]) phase=@"existing";
+        else if ([status hasPrefix:@"请先配置"]) phase=@"unconfigured";
+        else if ([status hasPrefix:@"未读到"]) phase=@"missing-configuration";
+        else if ([status hasPrefix:@"401"]) phase=@"unauthorized";
+        else if ([status hasPrefix:@"返回格式"]) phase=@"format-error";
+        else if ([status hasPrefix:@"连接失败"]) phase=@"network-error";
+        else if ([status hasPrefix:@"HTTP "]) phase=[NSString stringWithFormat:@"http-%ld",(long)[[status substringFromIndex:5] integerValue]];
+        event([NSString stringWithFormat:@"LLM %@ translations=%lu readings=%lu",phase,(unsigned long)current.translations.count,(unsigned long)current.readings.count]);
         panel.status=status;
         [panel configure];
     }];
@@ -286,6 +299,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     BOOL on=[NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"];
     toggle.state=on ? UIMenuElementStateOn : UIMenuElementStateOff;
     NSMutableArray *options=[NSMutableArray arrayWithObjects:toggle,settings,nil];
+    if (tracks.amllTiming) { UIAction *source=[UIAction actionWithTitle:@"AMLL 社区逐字" image:nil identifier:nil handler:^(UIAction *a){}]; source.attributes=UIMenuElementAttributesDisabled; [options addObject:source]; }
     [options addObject:[UIAction actionWithTitle:@"清空本地翻译缓存" image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a){
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"清空本地翻译缓存？" message:@"将删除所有已缓存的 LLM 译文和发音。当前显示的内容保留至重新载入歌词。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -732,6 +746,7 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
             [prefs setBool:NO forKey:@"JTCaption.consent"];
             [prefs setBool:YES forKey:@"JTCaption.nativeRows1"];
         }
+        event([NSString stringWithFormat:@"LLM auto=%d local=%d display=%d",[prefs boolForKey:@"JTCaption.consent"],localOnly(),[prefs boolForKey:@"JTCaption.translated"]]);
         %init;
         Class controller=NSClassFromString(@"MusicApplication.SyncedLyricsViewController");
         if (controller && [controller instancesRespondToSelector:NSSelectorFromString(@"displayLinkFired:")]) {

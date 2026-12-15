@@ -118,7 +118,8 @@ static void fetchSyllableLyrics(long long adamID, id storeURLBag) {
         Class idCls=NSClassFromString(@"ICUserIdentity");
         Class devCls=NSClassFromString(@"ICDeveloperTokenDefaultProvider");
         id identity=[idCls respondsToSelector:@selector(activeAccount)] ? [idCls activeAccount] : nil;
-        id devProv=[devCls respondsToSelector:NSSelectorFromString(@"sharedProvider")] ? [devCls performSelector:NSSelectorFromString(@"sharedProvider")] : (devCls ? [devCls new] : nil);
+        SEL sharedSel=NSSelectorFromString(@"sharedProvider");
+        id devProv=[devCls respondsToSelector:sharedSel] ? ((id (*)(id,SEL))objc_msgSend)(devCls, sharedSel) : (devCls ? [devCls new] : nil);
         SEL initBlock=NSSelectorFromString(@"initWithBlock:");
         if ([ctxCls instancesRespondToSelector:initBlock]) {
             void (^builder)(id)=^(id b) {

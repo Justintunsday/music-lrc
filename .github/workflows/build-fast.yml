@@ -14,7 +14,8 @@ jobs:
       - name: Toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo6 libxml2
+          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo6
+          sudo apt-get install -y -qq libxml2 || sudo apt-get install -y -qq libxml2t64 || sudo apt-get install -y -qq libxml2-16 || true
           sudo ln -sf /lib/x86_64-linux-gnu/libtinfo.so.6 /lib/x86_64-linux-gnu/libtinfo.so.5
           if ! ldconfig -p | grep -q libxml2.so.2; then
             XML=$(find /lib /usr/lib -name 'libxml2.so*' 2>/dev/null | head -n 1)

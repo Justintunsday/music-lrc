@@ -803,8 +803,9 @@ static void paintWordProgress(UILabel *active, UILabel *normal, LRCTracks *model
 - (void)_enqueueOperationWithURL:(NSURL *)url storeURLBag:(id)bag allowingAuthentication:(BOOL)allow {
     event([NSString stringWithFormat:@"storeLyrics host=%@ mkOp=%d",url.host ?: @"nil",NSClassFromString(@"MPStoreLyricsMusicKitRequestOperation")!=nil]);
     %orig;
-    if ([self respondsToSelector:@selector(songAdamID)]) {
-        fetchSyllableLyrics([self songAdamID], bag);
+    id op=(id)self;
+    if ([op respondsToSelector:@selector(songAdamID)]) {
+        fetchSyllableLyrics([op songAdamID], bag);
     }
 }
 %end

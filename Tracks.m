@@ -7,7 +7,8 @@ static double stamp(NSString *s) {
 }
 @implementation LRCTracks {
     NSString *track, *key, *lang, *element;
-    NSMutableString *buffer;
+    NSMutableString *buffer, *writerBuffer;
+    BOOL inSongwriter;
     double start, finish;
     NSInteger specialDepth;
     NSString *role;
@@ -19,6 +20,7 @@ static double stamp(NSString *s) {
     _lines=[NSMutableArray array];
     _translations=[NSMutableDictionary dictionary];
     _readings=[NSMutableDictionary dictionary];
+    _songwriters=[NSMutableArray array];
     ranking=[NSMutableDictionary dictionary];
     NSXMLParser *p=[[NSXMLParser alloc] initWithData:data];
     p.shouldResolveExternalEntities=NO;
@@ -36,7 +38,12 @@ static double stamp(NSString *s) {
             role=kind; specialDepth=1; alternative=[NSMutableString string]; return;
         }
     }
-    if ([n isEqual:@"translation"] || [n isEqual:@"transliteration"]) {
+    if ([n isEqual:@"tt"]) {
+        NSString *xmlLang=a[@"xml:lang"];
+        if (xmlLang.length) _language=[xmlLang copy];
+    } else if ([n isEqual:@"songwriter"]) {
+        inSongwriter=YES; writerBuffer=[NSMutableString string];
+    } else if ([n isEqual:@"translation"] || [n isEqual:@"transliteration"]) {
         track=n; lang=a[@"xml:lang"] ?: @"";
     } else if ([n isEqual:@"p"] || ([n isEqual:@"text"] && track)) {
         element=n; buffer=[NSMutableString string];
@@ -45,7 +52,11 @@ static double stamp(NSString *s) {
         if (!key.length && !track) key=[NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count];
     } else if ([n isEqual:@"br"]) [buffer appendString:@"\n"];
 }
-- (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s { if (specialDepth) [alternative appendString:s]; else [buffer appendString:s]; }
+- (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s {
+    if (specialDepth) [alternative appendString:s];
+    else if (inSongwriter) [writerBuffer appendString:s];
+    else [buffer appendString:s];
+}
 - (void)parser:(NSXMLParser *)p didEndElement:(NSString *)name namespaceURI:(NSString *)uri qualifiedName:(NSString *)q {
     NSString *n=[name componentsSeparatedByString:@":"].lastObject;
     if (specialDepth) {
@@ -57,6 +68,12 @@ static double stamp(NSString *s) {
             }
             alternative=nil; role=nil;
         }
+        return;
+    }
+    if ([n isEqual:@"songwriter"] && inSongwriter) {
+        NSString *w=[writerBuffer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (w.length && _songwriters.count<16) [_songwriters addObject:w];
+        writerBuffer=nil; inSongwriter=NO;
         return;
     }
     if ([n isEqual:element]) {

@@ -12,22 +12,50 @@ static NSUInteger generation;
 typedef void (*LRCGetInfo)(dispatch_queue_t,void (^)(NSDictionary *));
 static LRCGetInfo getInfo;
 static NSString *catalogID;
+static NSString *nowTitle;
+static NSString *nowArtist;
 static NSString *item;
 static CFAbsoluteTime parsed;
 static NSString *const JTSettingsChangedNotification=@"JTSettingsChanged";
+
+static void attachCatalogMetadata(LRCTracks *r, BOOL forceOverwrite) {
+    if (!r || r!=tracks) return;
+    if ([catalogID longLongValue]>0) {
+        if (forceOverwrite || !r.title.length) r.title=nowTitle;
+        if (forceOverwrite || !r.artist.length) r.artist=nowArtist;
+    } else if (forceOverwrite) {
+        r.title=nil;
+        r.artist=nil;
+    }
+}
 
 static void refreshTime(void) {
     if (!getInfo) return;
     getInfo(dispatch_get_main_queue(), ^(NSDictionary *info){
         NSString *identifier=[info[@"kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] description] ?: info[@"kMRMediaRemoteNowPlayingInfoTitle"];
+        BOOL itemChanged=NO;
         if (identifier && ![item isEqual:identifier]) {
             if (item && CFAbsoluteTimeGetCurrent()-parsed>2) { ++generation; tracks=nil; [CaptionClient.shared cancel]; }
             item=[identifier copy];
+            nowTitle=nil;
+            nowArtist=nil;
+            itemChanged=YES;
             event(@"now playing item changed");
         }
         NSString *song=[info[@"kMRMediaRemoteNowPlayingInfoiTunesStoreIdentifier"] description] ?: [info[@"kMRMediaRemoteNowPlayingInfoStoreIdentifier"] description];
         if (song && ![catalogID isEqual:song]) event([song longLongValue]>0 ? @"catalog ID present" : @"no catalog ID");
         catalogID=song;
+        if ([song longLongValue]>0) {
+            NSString *t=info[@"kMRMediaRemoteNowPlayingInfoTitle"];
+            NSString *a=info[@"kMRMediaRemoteNowPlayingInfoArtist"];
+            nowTitle=[t isKindOfClass:NSString.class] && t.length ? [t copy] : nil;
+            nowArtist=[a isKindOfClass:NSString.class] && a.length ? [a copy] : nil;
+            attachCatalogMetadata(tracks, itemChanged);
+        } else {
+            nowTitle=nil;
+            nowArtist=nil;
+            if (itemChanged) attachCatalogMetadata(tracks, YES);
+        }
     });
 }
 static void event(NSString *message) {
@@ -53,7 +81,14 @@ static void event(NSString *message) {
 @end
 
 static NSString *normalized(NSString *text) {
-    return [[[text ?: @"" lowercaseString] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
+    if (!text.length) return @"";
+    NSMutableString *s=[text.lowercaseString mutableCopy];
+    [s replaceOccurrencesOfString:@"\u2019" withString:@"'" options:0 range:NSMakeRange(0,s.length)];
+    [s replaceOccurrencesOfString:@"\u2018" withString:@"'" options:0 range:NSMakeRange(0,s.length)];
+    [s replaceOccurrencesOfString:@"\u201C" withString:@"\"" options:0 range:NSMakeRange(0,s.length)];
+    [s replaceOccurrencesOfString:@"\u201D" withString:@"\"" options:0 range:NSMakeRange(0,s.length)];
+    [s replaceOccurrencesOfString:@"\u00A0" withString:@" " options:0 range:NSMakeRange(0,s.length)];
+    return [[s componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
 }
 static void includeNative(id info,LRCTracks *r) {
     if (![info respondsToSelector:@selector(availableTranslations)] || ![info respondsToSelector:@selector(translatedTextForLyricsLine:language:)]) return;
@@ -130,6 +165,14 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
     [super viewDidLoad];
     self.title=@"歌词翻译设置";
     self.navigationItem.largeTitleDisplayMode=UINavigationItemLargeTitleDisplayModeNever;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshTable) name:@"JTCaptionStatusNotification" object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshTable) name:@"JTNativeUpdated" object:nil];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)refreshTable {
+    if (self.isViewLoaded && self.view.window) [self.tableView reloadData];
 }
 - (NSArray<NSDictionary *> *)displayRows {
     return @[
@@ -143,19 +186,32 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
     NSString *raw=[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @"";
     return [[NSURL URLWithString:raw].host.lowercaseString isEqual:@"api.deepseek.com"];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (BOOL)hasEndpointConfigured {
+    NSString *raw=[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @"";
+    NSString *model=[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.model"] ?: @"";
+    return [CaptionClient endpoint:raw]!=nil && model.length>0;
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section==0) return @"歌词显示";
-    if (section==1) return @"LLM 翻译配置";
+    if (section==1) return @"当前歌曲";
+    if (section==2) return @"LLM 翻译配置";
     return @"本地缓存";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section==1) return localOnly() ? @"本地验证模式已启用，LLM 请求已停用。" : @"开启自动翻译后，仅在打开同步歌词且缺少官方轨道时发送歌词行。";
+    if (section==1) {
+        if (!tracks.lines.count) return @"播放并加载同步歌词后，可在此手动翻译或精校当前曲目。";
+        NSString *status=CaptionClient.shared.lastStatus;
+        NSString *summary=[NSString stringWithFormat:@"已加载 %lu 行歌词 · 已译 %lu 行",(unsigned long)tracks.lines.count,(unsigned long)tracks.translations.count];
+        return status.length ? [NSString stringWithFormat:@"%@ · %@",summary,status] : summary;
+    }
+    if (section==2) return localOnly() ? @"本地验证模式已启用，LLM 请求已停用。" : @"开启自动翻译后，仅在打开同步歌词且缺少官方轨道时发送歌词行。";
     return nil;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section==0) return self.displayRows.count;
-    if (section==1) return self.isDeepSeekConfigured ? 3 : 2;
+    if (section==1) return 1;
+    if (section==2) return self.isDeepSeekConfigured ? 3 : 2;
     return 1;
 }
 - (void)displaySwitchChanged:(UISwitch *)sw {
@@ -192,6 +248,28 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }
+- (void)translateCurrentSong:(BOOL)force {
+    LRCTracks *snapshot=tracks;
+    if (!snapshot.lines.count || localOnly() || !self.hasEndpointConfigured) return;
+    attachCatalogMetadata(snapshot, NO);
+    NSURL *url=[CaptionClient endpoint:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"] ?: @""];
+    NSString *host=url.host ?: @"接口";
+    NSString *title=force ? @"重新翻译当前歌曲？" : @"仅翻译当前歌曲？";
+    NSString *msg=[NSString stringWithFormat:@"本曲歌词将发送至 %@ 进行翻译与精校润色，可能产生费用。不会开启全局自动翻译。",host];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak JTSettingsViewController *weakSelf=self;
+    [alert addAction:[UIAlertAction actionWithTitle:force ? @"重新翻译" : @"翻译" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act){
+        if (!snapshot || snapshot!=tracks) return;
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"JTCaption.translated"];
+        [CaptionClient.shared translateOnce:snapshot force:force completion:^(NSString *result){
+            if (snapshot!=tracks) return;
+            [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:snapshot];
+            [weakSelf refreshTable];
+        }];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     if (indexPath.section==0) {
@@ -207,6 +285,16 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
         return cell;
     }
     if (indexPath.section==1) {
+        UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+        BOOL hasTracks=tracks.lines.count>0 && !localOnly() && self.hasEndpointConfigured;
+        BOOL hasTr=tracks.translations.count>0;
+        cell.textLabel.text=hasTr ? @"重新翻译当前歌曲" : @"翻译当前歌曲";
+        cell.textLabel.textColor=hasTracks ? self.view.tintColor : UIColor.secondaryLabelColor;
+        cell.detailTextLabel.text=tracks.title.length ? tracks.title : (tracks.lines.count ? @"已加载歌词" : @"无歌词");
+        cell.selectionStyle=hasTracks ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    if (indexPath.section==2) {
         if (indexPath.row==0) {
             UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
             cell.textLabel.text=@"LLM 自动翻译";
@@ -239,17 +327,22 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section==1 && indexPath.row==1) {
+    if (indexPath.section==1 && indexPath.row==0) {
+        if (tracks.lines.count && !localOnly() && self.hasEndpointConfigured) {
+            [self translateCurrentSong:tracks.translations.count>0];
+        }
+    } else if (indexPath.section==2 && indexPath.row==1) {
         presentLLMConfigAlert(self, ^{ [self.tableView reloadData]; });
-    } else if (indexPath.section==1 && indexPath.row==2) {
+    } else if (indexPath.section==2 && indexPath.row==2) {
         [CaptionClient.shared testDeepSeek:^(NSString *result){
             showAlertMessage(self, @"测试连接", result);
         }];
-    } else if (indexPath.section==2 && indexPath.row==0) {
+    } else if (indexPath.section==3 && indexPath.row==0) {
         UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"清空本地翻译缓存？" message:@"将删除所有已缓存的 LLM 译文和发音。当前显示的内容保留至重新载入歌词。" preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
             BOOL ok=[CaptionClient.shared clearTranslations];
+            [self refreshTable];
             showAlertMessage(self, @"本地缓存", ok ? @"本地缓存已清空" : @"清空缓存失败");
         }]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -257,7 +350,7 @@ static void presentLLMConfigAlert(UIViewController *presenter, void (^onSaved)(v
 }
 @end
 
-static char sizingKey, baseKey, renderedKey;
+static char sizingKey, baseKey, renderedKey, rowLineKey, rowTextKey;
 static NSAttributedString *sourceLabel(UILabel *label) {
     NSAttributedString *old=objc_getAssociatedObject(label,&renderedKey);
     if (old && [old.string isEqualToString:label.attributedText.string]) return objc_getAssociatedObject(label,&baseKey);
@@ -325,7 +418,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
 @interface JTLyricsBindingView : UIView
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,weak) LRCTracks *attempted;
-@property(nonatomic,copy) NSDictionary *keyByText;
+@property(nonatomic,copy) NSDictionary *keysByText;
 @property(nonatomic,strong) LRCTracks *model;
 @property(nonatomic) BOOL translated, roman, hideSource, largeReading;
 @end
@@ -342,24 +435,34 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     }
     if (localOnly() || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
     __weak JTLyricsBindingView *weakSelf=self;
-    [CaptionClient.shared generate:current completion:^(NSString *status){
+    double delay=MAX(0.0, 0.40-(CFAbsoluteTimeGetCurrent()-parsed));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         JTLyricsBindingView *panel=weakSelf;
-        if (!panel || current!=tracks) return;
-        [panel applyNative];
-    }];
+        if (!panel || !panel.window || current!=tracks || panel.model!=current) return;
+        if (![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
+        attachCatalogMetadata(current, NO);
+        [CaptionClient.shared generate:current completion:^(NSString *status){
+            JTLyricsBindingView *p=weakSelf;
+            if (!p || current!=tracks) return;
+            [p applyNative];
+        }];
+    });
 }
 - (void)applyNative {
     UIView *host=self.superview;
     if (!host) return;
     NSMutableDictionary *index=[NSMutableDictionary dictionary];
+    NSMutableDictionary *allKeys=[NSMutableDictionary dictionary];
     for (NSDictionary *line in _model.lines) {
         NSString *norm=normalized(line[@"text"]);
-        if (!index[norm]) index[norm]=[NSMutableArray array];
+        if (!index[norm]) {
+            index[norm]=[NSMutableArray array];
+            allKeys[norm]=[NSMutableArray array];
+        }
         [index[norm] addObject:line[@"key"]];
+        [allKeys[norm] addObject:line[@"key"]];
     }
-    NSMutableDictionary *lookup=[NSMutableDictionary dictionary];
-    for (NSString *text in index) lookup[text]=[index[text] firstObject];
-    _keyByText=lookup;
+    _keysByText=allKeys;
     NSInteger count=0,matched=0,changed=0;
     for (UIView *scroll in host.subviews) {
         if (![scroll isKindOfClass:UIScrollView.class]) continue;
@@ -371,16 +474,25 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
             UILabel *label=[row accessibilityLyricLabel];
             if (![label isKindOfClass:UILabel.class]) continue;
             count++;
-            NSMutableArray *keys=index[normalized(sourceLabel(label).string)];
+            NSString *norm=normalized(sourceLabel(label).string);
+            NSMutableArray *keys=index[norm];
             NSString *key=keys.firstObject;
-            if (key) { matched++; [keys removeObjectAtIndex:0]; }
+            if (key) {
+                matched++;
+                [keys removeObjectAtIndex:0];
+                objc_setAssociatedObject(row,&rowLineKey,key,OBJC_ASSOCIATION_COPY_NONATOMIC);
+                objc_setAssociatedObject(row,&rowTextKey,norm,OBJC_ASSOCIATION_COPY_NONATOMIC);
+            } else {
+                objc_setAssociatedObject(row,&rowLineKey,nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+                objc_setAssociatedObject(row,&rowTextKey,nil,OBJC_ASSOCIATION_COPY_NONATOMIC);
+            }
             NSString *t=key && self.hasTranslation ? _model.translations[key] : nil;
             NSString *r=key && self.hasReading ? _model.readings[key] : nil;
 
             BOOL updated=renderLabel(label,nil,t,r,_hideSource,_largeReading);
             if ([row respondsToSelector:@selector(accessibilitySelectedLyricLabel)]) {
                 UILabel *selected=[row accessibilitySelectedLyricLabel];
-                if (selected!=label && [selected isKindOfClass:UILabel.class] && [normalized(sourceLabel(selected).string) isEqual:normalized(sourceLabel(label).string)])
+                if (selected!=label && [selected isKindOfClass:UILabel.class] && [normalized(sourceLabel(selected).string) isEqual:norm])
                     updated|=renderLabel(selected,label,t,r,_hideSource,_largeReading);
             }
             if (updated) { [row setNeedsLayout]; changed++; }
@@ -420,6 +532,29 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     if (_model!=tracks) { _model=tracks; [self applyNative]; [self generate]; }
     [self catalog];
 }
+- (NSString *)keyForRow:(UIView *)row normalizedText:(NSString *)text {
+    NSString *boundKey=objc_getAssociatedObject(row,&rowLineKey);
+    NSString *boundText=objc_getAssociatedObject(row,&rowTextKey);
+    if (boundKey.length && [boundText isEqualToString:text]) return boundKey;
+    NSArray *candidates=_keysByText[text];
+    if (candidates.count<=1) return candidates.firstObject;
+    UIView *scroll=row.superview;
+    if ([scroll isKindOfClass:UIScrollView.class]) {
+        NSArray *rows=[scroll.subviews sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+            return [@(a.center.y) compare:@(b.center.y)];
+        }];
+        NSUInteger occ=0;
+        for (UIView *sibling in rows) {
+            if (![NSStringFromClass(sibling.class) hasSuffix:@".SyncedLyricsLineView"] || ![sibling respondsToSelector:@selector(accessibilityLyricLabel)]) continue;
+            if (sibling==row) {
+                return occ<candidates.count ? candidates[occ] : candidates.firstObject;
+            }
+            UILabel *sl=[sibling accessibilityLyricLabel];
+            if ([sl isKindOfClass:UILabel.class] && [normalized(sourceLabel(sl).string) isEqualToString:text]) occ++;
+        }
+    }
+    return candidates.firstObject;
+}
 - (void)bindRow:(UIView *)row {
     if ((!self.hasTranslation && !self.hasReading) || _model!=tracks) return;
     UILabel *label=[row accessibilityLyricLabel];
@@ -432,7 +567,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     BOOL selectedReady=!hasSelected || !selected.text.length || (selDisplay && [selDisplay.string isEqualToString:selected.text] && (!display || [selected.text isEqualToString:display.string]));
     if (labelReady && selectedReady) return;
     NSString *text=normalized(sourceLabel(label).string);
-    NSString *key=_keyByText[text];
+    NSString *key=[self keyForRow:row normalizedText:text];
     if (!key) return;
     NSString *t=self.hasTranslation ? _model.translations[key] : nil;
     NSString *r=self.hasReading ? _model.readings[key] : nil;
@@ -465,7 +600,7 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
         _timer=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t){ refreshTime(); [weakSelf update]; }];
     }
 }
-- (void)nativeUpdate:(NSNotification *)n { if (n.object==_model) [self applyNative]; }
+- (void)nativeUpdate:(NSNotification *)n { if (n.object==_model) { [self reloadPrefs]; [self applyNative]; } }
 - (void)attach:(UIView *)v {
     // Use window attachment for the refresh timer without adding a control or hit area.
     self.hidden=YES;
@@ -612,17 +747,21 @@ static void fitNativeLabel(UIView *row) {
         dispatch_async(dispatch_get_main_queue(), ^{
             parsed=CFAbsoluteTimeGetCurrent(); NSUInteger rev=++generation;
             tracks=nil; [CaptionClient.shared cancel];
+            refreshTime();
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
                 LRCTracks *r=[[LRCTracks alloc] initWithData:copy];
-                event([NSString stringWithFormat:@"lines=%lu translations=%lu readings=%lu",(unsigned long)r.lines.count,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
+                event([NSString stringWithFormat:@"lines=%lu lang=%@ writers=%lu translations=%lu readings=%lu",(unsigned long)r.lines.count,r.language ?: @"-",(unsigned long)r.songwriters.count,(unsigned long)r.translations.count,(unsigned long)r.readings.count]);
                 dispatch_async(dispatch_get_main_queue(), ^{ if (generation==rev) {
                     tracks=r;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
-                        if (tracks!=r || ![result respondsToSelector:NSSelectorFromString(@"lyricsInfo")]) return;
-                        NSUInteger before=r.translations.count;
-                        includeNative([result valueForKey:@"lyricsInfo"],r);
-                        if (r.translations.count!=before) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:r];
-                    });
+                    attachCatalogMetadata(r, NO);
+                    for (NSInteger ms=350;ms<=1100;ms+=750) {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,ms*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                            if (tracks!=r || ![result respondsToSelector:NSSelectorFromString(@"lyricsInfo")]) return;
+                            NSUInteger before=r.translations.count;
+                            includeNative([result valueForKey:@"lyricsInfo"],r);
+                            if (r.translations.count!=before) [NSNotificationCenter.defaultCenter postNotificationName:@"JTNativeUpdated" object:r];
+                        });
+                    }
                 } });
             });
         });

@@ -24,7 +24,7 @@ jobs:
           cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$THEOS/sdks/"
       - name: Package
         run: |
-          make package ARCHS=arm64 FINALPACKAGE=1 PACKAGE_VERSION=0.1.40+linux.${{ github.run_number }} \
+          make package ARCHS=arm64 FINALPACKAGE=1 PACKAGE_VERSION=0.1.41+linux.${{ github.run_number }} \
             TARGET=iphone:clang:16.5:16.0 \
             JTTrackCaption_FILES="Tweak.x Tracks.m CaptionClient.m" \
             JTTrackCaption_FRAMEWORKS="Foundation UIKit QuartzCore Security"

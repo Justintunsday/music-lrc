@@ -9,12 +9,9 @@ static double stamp(NSString *s) {
     NSString *track, *key, *lang, *element;
     NSMutableString *buffer;
     double start, finish;
-    NSInteger specialDepth, nestedDepth;
+    NSInteger specialDepth;
     NSString *role;
     NSMutableString *alternative;
-    double spanStart, spanEnd;
-    NSUInteger spanLoc;
-    NSMutableArray<NSDictionary *> *currentWords;
     NSMutableDictionary *ranking;
 }
 - (instancetype)initWithData:(NSData *)data {
@@ -22,9 +19,7 @@ static double stamp(NSString *s) {
     _lines=[NSMutableArray array];
     _translations=[NSMutableDictionary dictionary];
     _readings=[NSMutableDictionary dictionary];
-    _timing=@"";
     ranking=[NSMutableDictionary dictionary];
-    spanLoc=NSNotFound; spanStart=-1; spanEnd=-1;
     NSXMLParser *p=[[NSXMLParser alloc] initWithData:data];
     p.shouldResolveExternalEntities=NO;
     p.delegate=self;
@@ -40,24 +35,14 @@ static double stamp(NSString *s) {
         if ([kind isEqual:@"x-translation"] || [kind isEqual:@"x-roman"] || [kind isEqual:@"x-bg"]) {
             role=kind; specialDepth=1; alternative=[NSMutableString string]; return;
         }
-        if (spanLoc!=NSNotFound) { nestedDepth++; return; }
     }
-    if ([n isEqual:@"tt"]) {
-        NSString *t=a[@"itunes:timing"] ?: a[@"timing"];
-        if (t.length) _timing=[t copy];
-    } else if ([n isEqual:@"translation"] || [n isEqual:@"transliteration"]) {
+    if ([n isEqual:@"translation"] || [n isEqual:@"transliteration"]) {
         track=n; lang=a[@"xml:lang"] ?: @"";
     } else if ([n isEqual:@"p"] || ([n isEqual:@"text"] && track)) {
         element=n; buffer=[NSMutableString string];
         key=a[@"for"] ?: a[@"itunes:key"] ?: a[@"xml:id"] ?: a[@"key"];
         start=stamp(a[@"begin"]); finish=stamp(a[@"end"]);
         if (!key.length && !track) key=[NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count];
-        currentWords=!track ? [NSMutableArray array] : nil;
-        spanLoc=NSNotFound; spanStart=-1; spanEnd=-1;
-    } else if ([n isEqual:@"span"] && !track && element && a[@"begin"]) {
-        spanStart=stamp(a[@"begin"]);
-        spanEnd=stamp(a[@"end"]);
-        spanLoc=buffer.length;
     } else if ([n isEqual:@"br"]) [buffer appendString:@"\n"];
 }
 - (void)parser:(NSXMLParser *)p foundCharacters:(NSString *)s { if (specialDepth) [alternative appendString:s]; else [buffer appendString:s]; }
@@ -74,19 +59,8 @@ static double stamp(NSString *s) {
         }
         return;
     }
-    if ([n isEqual:@"span"] && nestedDepth) { nestedDepth--; return; }
-    if ([n isEqual:@"span"] && !track && spanLoc!=NSNotFound) {
-        if (spanStart>=0 && spanEnd>spanStart && buffer.length>spanLoc) {
-            double endT=spanEnd;
-            [currentWords addObject:@{@"start":@(spanStart),@"end":@(endT),@"loc":@(spanLoc),@"len":@(buffer.length-spanLoc)}];
-        }
-        spanLoc=NSNotFound; spanStart=-1; spanEnd=-1;
-    }
     if ([n isEqual:element]) {
-        NSCharacterSet *ws=NSCharacterSet.whitespaceAndNewlineCharacterSet;
-        NSUInteger lead=0;
-        while (lead<buffer.length && [ws characterIsMember:[buffer characterAtIndex:lead]]) lead++;
-        NSString *s=[buffer stringByTrimmingCharactersInSet:ws];
+        NSString *s=[buffer stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (track && key.length && s.length) {
             NSString *idKey=[track stringByAppendingString:key];
             NSString *pref=NSLocale.preferredLanguages.firstObject;
@@ -97,60 +71,25 @@ static double stamp(NSString *s) {
                 map[key]=s;
             }
         } else if (!track && start>=0 && s.length) {
-            NSMutableArray *words=[NSMutableArray array];
-            for (NSDictionary *w in currentWords) {
-                NSInteger loc=[w[@"loc"] integerValue]-(NSInteger)lead;
-                NSInteger len=[w[@"len"] integerValue];
-                if (loc<0) { len+=loc; loc=0; }
-                if (loc>=(NSInteger)s.length || len<=0) continue;
-                if (loc+len>(NSInteger)s.length) len=(NSInteger)s.length-loc;
-                [words addObject:@{@"start":w[@"start"],@"end":w[@"end"],@"loc":@(loc),@"len":@(len)}];
-            }
-            _wordCount+=words.count;
-            NSMutableDictionary *entry=[@{@"start":@(start),@"end":@(finish),@"key":key.length ? key : [NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count],@"text":s} mutableCopy];
-            if (words.count) entry[@"words"]=words;
-            [_lines addObject:entry];
+            [_lines addObject:@{@"start":@(start),@"end":@(finish),@"key":key.length ? key : [NSString stringWithFormat:@"jt-%lu",(unsigned long)_lines.count],@"text":s}];
         }
-        buffer=nil; element=nil; currentWords=nil; spanLoc=NSNotFound;
+        buffer=nil; element=nil;
     }
     if ([n isEqual:track]) track=nil;
 }
-
-// Compare whole graphemes, retaining UTF-16 ranges used by NSAttributedString.
-static NSString *foldLine(NSString *s, NSMutableArray *ranges) {
+static NSString *foldLine(NSString *s) {
     NSMutableString *out=[NSMutableString string];
     [s enumerateSubstringsInRange:NSMakeRange(0,s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *g,NSRange r,NSRange unused,BOOL *stop){
         if ([g rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location==NSNotFound) return;
-        NSString *part=g.precomposedStringWithCanonicalMapping.lowercaseString;
-        [out appendString:part];
-        if (ranges) for (NSUInteger i=0;i<part.length;i++) [ranges addObject:[NSValue valueWithRange:r]];
+        [out appendString:g.precomposedStringWithCanonicalMapping.lowercaseString];
     }];
     return out;
-}
-static NSArray *project(NSDictionary *line,NSString *text) {
-    NSString *src=line[@"text"];
-    if ([src isEqual:text]) return line[@"words"];
-    NSMutableArray *a=[NSMutableArray array], *b=[NSMutableArray array];
-    NSString *left=foldLine(src,a), *right=foldLine(text,b);
-    if (!left.length || ![left isEqual:right]) return nil;
-    NSMutableArray *mapped=[NSMutableArray array];
-    NSUInteger i=0;
-    for (NSDictionary *word in line[@"words"]) {
-        NSUInteger start=[word[@"loc"] unsignedIntegerValue], end=start+[word[@"len"] unsignedIntegerValue];
-        while (i<a.count && [a[i] rangeValue].location<start) i++;
-        NSUInteger first=i;
-        while (i<a.count && [a[i] rangeValue].location<end) i++;
-        if (first==i) continue;
-        NSRange r=NSUnionRange([b[first] rangeValue],[b[i-1] rangeValue]);
-        [mapped addObject:@{@"start":word[@"start"],@"end":word[@"end"],@"loc":@(r.location),@"len":@(r.length)}];
-    }
-    return mapped;
 }
 - (NSUInteger)mergeSupplement:(LRCTracks *)other {
     if (!_lines.count || !other.lines.count || other==self) return 0;
     NSMutableDictionary *groups=[NSMutableDictionary dictionary];
     for (NSDictionary *row in other.lines) {
-        NSString *name=foldLine(row[@"text"],nil);
+        NSString *name=foldLine(row[@"text"]);
         if (!name.length) continue;
         if (!groups[name]) groups[name]=[NSMutableArray array];
         [groups[name] addObject:row];
@@ -158,7 +97,7 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     NSMutableDictionary *pairs=[NSMutableDictionary dictionary];
     for (NSUInteger i=0;i<_lines.count;i++) {
         NSDictionary *line=_lines[i], *best=nil;
-        NSMutableArray *candidates=groups[foldLine(line[@"text"],nil)];
+        NSMutableArray *candidates=groups[foldLine(line[@"text"])];
         double distance=2.5;
         for (NSDictionary *row in candidates) {
             double gap=fabs([row[@"start"] doubleValue]-[line[@"start"] doubleValue]);
@@ -166,86 +105,14 @@ static NSArray *project(NSDictionary *line,NSString *text) {
         }
         if (best) { pairs[@(i)]=best; [candidates removeObjectIdenticalTo:best]; }
     }
-    // Some editions split one native line across consecutive timed phrases.
-    NSMutableIndexSet *used=[NSMutableIndexSet indexSet];
-    for (NSDictionary *match in pairs.allValues) {
-        NSUInteger pos=[other.lines indexOfObjectIdenticalTo:match];
-        if (pos!=NSNotFound) [used addIndex:pos];
-    }
-    for (NSUInteger i=0;i<_lines.count;i++) {
-        if (pairs[@(i)]) continue;
-        NSDictionary *line=_lines[i];
-        NSString *target=foldLine(line[@"text"],nil);
-        if (!target.length) continue;
-        for (NSUInteger j=0;j<other.lines.count;j++) {
-            if (fabs([other.lines[j][@"start"] doubleValue]-[line[@"start"] doubleValue])>=2.5) continue;
-            NSMutableString *joined=[NSMutableString string];
-            NSMutableArray *segments=[NSMutableArray array], *keys=[NSMutableArray array];
-            for (NSUInteger n=j;n<MIN(j+4,other.lines.count);n++) {
-                if ([used containsIndex:n]) break;
-                NSDictionary *part=other.lines[n];
-                NSString *partKey=part[@"key"];
-                if (!partKey.length) break;
-                for (NSDictionary *word in part[@"words"]) {
-                    NSMutableDictionary *shifted=[word mutableCopy];
-                    shifted[@"loc"]=@(joined.length+[word[@"loc"] unsignedIntegerValue]);
-                    [segments addObject:shifted];
-                }
-                [joined appendString:part[@"text"]];
-                [keys addObject:partKey];
-                NSString *prefix=foldLine(joined,nil);
-                if (![target hasPrefix:prefix]) break;
-                if (n>j && [target isEqual:prefix]) {
-                    pairs[@(i)]=@{@"text":joined,@"words":segments,@"parts":keys};
-                    [used addIndexesInRange:NSMakeRange(j,n-j+1)];
-                    break;
-                }
-            }
-            if (pairs[@(i)]) break;
-        }
-    }
-    // A single common chorus or unrelated edition must not select a file.
     if (pairs.count<MIN((NSUInteger)3,_lines.count) || pairs.count*2<_lines.count) return 0;
     for (NSNumber *idx in pairs) {
         NSDictionary *line=_lines[idx.unsignedIntegerValue], *extra=pairs[idx];
         NSString *k=line[@"key"], *from=extra[@"key"];
-        NSArray *parts=extra[@"parts"] ?: @[from];
-        NSMutableArray *translations=[NSMutableArray array], *readings=[NSMutableArray array];
-        for (NSString *part in parts) {
-            if (other.translations[part]) [translations addObject:other.translations[part]];
-            if (other.readings[part]) [readings addObject:other.readings[part]];
-        }
-        if (!_translations[k] && translations.count==parts.count) _translations[k]=[translations componentsJoinedByString:@" "];
-        if (!_readings[k] && readings.count==parts.count) _readings[k]=[readings componentsJoinedByString:@" "];
-        if (line[@"words"] || !extra[@"words"]) continue;
-        NSArray *words=project(extra,line[@"text"]);
-        if (words.count) {
-            NSMutableDictionary *row=[line mutableCopy];
-            row[@"words"]=words;
-            _lines[idx.unsignedIntegerValue]=row;
-            _wordCount+=words.count;
-        }
+        if (!_translations[k] && other.translations[from]) _translations[k]=other.translations[from];
+        if (!_readings[k] && other.readings[from]) _readings[k]=other.readings[from];
     }
     return pairs.count;
-}
-- (NSArray *)wordsForText:(NSString *)text time:(double)time {
-    NSDictionary *best=nil;
-    double distance=3;
-    NSString *folded=nil;
-    for (NSDictionary *row in _lines) {
-        NSArray *words=row[@"words"];
-        if (!words.count) continue;
-        double wordStart=[words.firstObject[@"start"] doubleValue], end=[words.lastObject[@"end"] doubleValue];
-        double gap=MAX(0,MAX(wordStart-time,time-end));
-        if (gap>=distance) continue;
-        if (![row[@"text"] isEqual:text]) {
-            if (!folded) folded=foldLine(text,nil);
-            if (!folded.length || ![folded isEqual:foldLine(row[@"text"],nil)]) continue;
-        }
-        best=row; distance=gap;
-        if (!gap) break;
-    }
-    return best ? project(best,text) : nil;
 }
 - (NSDictionary *)at:(double)t {
     NSInteger lo=0, hi=_lines.count;
@@ -259,4 +126,3 @@ static NSArray *project(NSDictionary *line,NSString *text) {
     return [line[@"end"] doubleValue]>0 && [line[@"end"] doubleValue]<=t ? nil : line;
 }
 @end
-

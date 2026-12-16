@@ -25,28 +25,17 @@ int main(void) { @autoreleasepool {
     NSString *k=[r at:2][@"key"];
     NSCAssert([r.translations[k] isEqual:@"星光"] && [r.readings[k] isEqual:@"hoshi"],@"tracks");
     NSCAssert(![[LRCTracks alloc] initWithData:[@"<bad>" dataUsingEncoding:4]],@"malformed");
-    NSString *wordXml=@"<tt xmlns:itunes='urn:test' itunes:timing='Word'><body><p itunes:key='W1' begin='1s' end='3s'><span begin='1s' end='1.8s'>Hel</span><span begin='1.8s' end='2.4s'>lo</span> <span begin='2.5s' end='3s'>world</span></p></body></tt>";
-    LRCTracks *wr=[[LRCTracks alloc] initWithData:[wordXml dataUsingEncoding:NSUTF8StringEncoding]];
-    NSArray *ws=wr.lines.firstObject[@"words"];
-    NSCAssert([wr.timing isEqual:@"Word"] && wr.wordCount==3 && ws.count==3 && [ws[0][@"loc"] integerValue]==0 && [ws[0][@"len"] integerValue]==3 && [ws[2][@"loc"] integerValue]==6 && [ws[2][@"len"] integerValue]==5,@"word timing");
     NSCAssert([[CaptionClient endpoint:@"https://example.org"].path isEqual:@"/v1/chat/completions"],@"normalize");
     NSCAssert(![CaptionClient endpoint:@"http://example.org"],@"HTTPS only");
     NSDictionary *reply=@{@"choices":@[@{@"message":@{@"content":@"{\"0\":{\"translation\":\"星\",\"reading\":\"hoshi\"}}"}}]};
     NSData *data=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
     NSCAssert([CaptionClient decode:data count:1] && ![CaptionClient decode:data count:2],@"response validation");
     NSCAssert(![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"],@"opt in");
-    NSString *side=@"<tt xmlns:ttm='urn:test'><body><p begin='1.1s' end='3s'><span begin='1.1s' end='2s'>Hi</span> <span begin='2s' end='3s'>猫</span><span ttm:role='x-translation'>你好</span><span ttm:role='x-roman'>Hi mao</span><span ttm:role='x-bg'><span begin='1s' end='2s'>ah</span></span></p></body></tt>";
+    NSString *side=@"<tt xmlns:ttm='urn:test'><body><p begin='1.1s' end='3s'>Hi 猫<span ttm:role='x-translation'>你好</span><span ttm:role='x-roman'>Hi mao</span><span ttm:role='x-bg'>ah</span></p></body></tt>";
     LRCTracks *local=[[LRCTracks alloc] initWithData:[side dataUsingEncoding:4]];
     LRCTracks *native=[[LRCTracks alloc] initWithData:[@"<tt><body><p begin='1s' end='3s'>Hi,  猫!</p></body></tt>" dataUsingEncoding:4]];
-    NSCAssert(local.wordCount==2 && [local.lines.firstObject[@"text"] isEqual:@"Hi 猫"],@"isolate annotations");
-    NSCAssert([native mergeSupplement:local]==1 && native.wordCount==2 && [native.translations[@"jt-0"] isEqual:@"你好"] && [native.readings[@"jt-0"] isEqual:@"Hi mao"],@"merge");
-    NSArray *mapped=[native wordsForText:@"Hi, 猫!" time:2];
-    NSCAssert([mapped.lastObject[@"loc"] intValue]==4 && ![native wordsForText:@"Hi 猫" time:20],@"native text projection and seek");
-    NSCAssert(![native mergeSupplement:wr] && native.wordCount==2,@"reject unrelated content");
-    NSString *split=@"<tt><body><p begin='1s'><span begin='1s' end='2s'>Hi</span></p><p begin='2s'><span begin='2s' end='3s'>猫</span></p></body></tt>";
-    LRCTracks *fragments=[[LRCTracks alloc] initWithData:[split dataUsingEncoding:4]];
-    LRCTracks *combined=[[LRCTracks alloc] initWithData:[@"<tt><body><p begin='1s'>Hi, 猫</p></body></tt>" dataUsingEncoding:4]];
-    NSCAssert([combined mergeSupplement:fragments]==1 && combined.wordCount==2 && [combined.lines[0][@"words"][1][@"loc"] intValue]==4,@"split phrases");
+    NSCAssert([local.lines.firstObject[@"text"] isEqual:@"Hi 猫"],@"isolate annotations");
+    NSCAssert([native mergeSupplement:local]==1 && [native.translations[@"jt-0"] isEqual:@"你好"] && [native.readings[@"jt-0"] isEqual:@"Hi mao"],@"merge");
     NSCAssert([[CaptionClient normalizedKey:@"  Bearer demo\n"] isEqual:@"demo"] && ![CaptionClient normalizedKey:@"a b"],@"key formatting");
     CaptionClient *client=CaptionClient.shared;
     NSURL *temp=[[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
@@ -86,6 +75,3 @@ int main(void) { @autoreleasepool {
     NSCAssert(![fresh restoreCached:[[LRCTracks alloc] initWithData:[sample dataUsingEncoding:4]]] && calls==1,@"offline miss after clear");
     return 0;
 } }
-
-
-

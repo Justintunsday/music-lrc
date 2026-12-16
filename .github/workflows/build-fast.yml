@@ -10,27 +10,41 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo5 libxml2
+          sudo apt-get install -y -qq dpkg fakeroot perl curl xz-utils unzip libtinfo6 libxml2 rsync
           export THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
           mkdir -p "$THEOS/toolchain/linux/iphone"
-          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma | tar --lzma -xf - -C "$THEOS/toolchain/linux/iphone" --strip-components=1
+          curl -fsSL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJf - -C "$THEOS/toolchain/"
           curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz | tar xz -C /tmp
           cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$THEOS/sdks/"
       - name: Package
         run: |
-          make package FINALPACKAGE=1 PACKAGE_VERSION=0.1.${{ github.run_number }} \
+          make package ARCHS=arm64 FINALPACKAGE=1 PACKAGE_VERSION=0.1.40+linux.${{ github.run_number }} \
             TARGET=iphone:clang:16.5:16.0 \
             JTTrackCaption_FILES="Tweak.x Tracks.m CaptionClient.m" \
-            JTTrackCaption_FRAMEWORKS="Foundation UIKit Security"
+            JTTrackCaption_FRAMEWORKS="Foundation UIKit QuartzCore Security"
           dpkg-deb -c packages/*.deb
-          cd packages && shasum -a 256 *.deb > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-22
+          "$THEOS/bin/logos.pl" Tweak.x > Tweak.m
+          mkdir -p packages/arm64e
+          for unit in Tweak Tracks CaptionClient; do
+            clang-22 -target arm64e-apple-ios16.0 -isysroot "$THEOS/sdks/iPhoneOS16.5.sdk" \
+              -I"$THEOS/vendor/include" -F"$THEOS/vendor/lib" -fobjc-arc -fblocks -O2 -fptrauth-objc-class-ro \
+              -c "$unit.m" -o "packages/arm64e/$unit.o"
+          done
+          mkdir -p packages/CydiaSubstrate.framework
+          cp "$THEOS/vendor/lib/iphone/rootless/CydiaSubstrate.framework/CydiaSubstrate.tbd" packages/CydiaSubstrate.framework/
+          cp .github/finish-native.sh packages/
+          cd packages && shasum -a 256 *.deb arm64e/*.o CydiaSubstrate.framework/*.tbd > SHA256SUMS
+      - uses: actions/upload-artifact@v6
         with:
-          name: MusicLRC
+          name: MusicLRC-link-inputs
           path: packages/

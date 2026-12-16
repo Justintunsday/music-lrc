@@ -322,107 +322,31 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
     return YES;
 }
 
-@interface LRCPanel : UIButton
-@property(nonatomic,copy) NSString *status;
+@interface JTLyricsBindingView : UIView
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic,weak) LRCTracks *attempted;
 @property(nonatomic,copy) NSDictionary *keyByText;
 @property(nonatomic,strong) LRCTracks *model;
 @property(nonatomic) BOOL translated, roman, hideSource, largeReading;
 @end
-@implementation LRCPanel
+@implementation JTLyricsBindingView
 - (BOOL)hasReading { return _model.readings.count && _roman; }
 - (BOOL)hasTranslation { return _model.translations.count && _translated; }
-- (UIAction *)option:(NSString *)title symbol:(NSString *)symbol key:(NSString *)key allowed:(BOOL)allowed {
-    __weak LRCPanel *weakSelf=self;
-    UIAction *a=[UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol] identifier:nil handler:^(UIAction *action) {
-        LRCPanel *panel=weakSelf;
-        BOOL value=![[panel valueForKey:key] boolValue];
-        [panel setValue:@(value) forKey:key];
-        [NSUserDefaults.standardUserDefaults setBool:value forKey:[@"JTCaption." stringByAppendingString:key]];
-        event([NSString stringWithFormat:@"toggle %@ %d",key,value]);
-        [panel configure];
-    }];
-    a.state=allowed && [[self valueForKey:key] boolValue] ? UIMenuElementStateOn : UIMenuElementStateOff;
-    if (!allowed) a.attributes=UIMenuElementAttributesDisabled;
-    return a;
-}
-- (UIViewController *)presenter {
-    UIViewController *vc=self.window.rootViewController;
-    while (vc.presentedViewController) vc=vc.presentedViewController;
-    return vc;
-}
 - (void)generate {
     LRCTracks *current=_model;
     if (!current || !self.window) return;
     if ([CaptionClient.shared restoreCached:current]) {
-        self.status=@"已读取本地译文";
         if (![NSUserDefaults.standardUserDefaults objectForKey:@"JTCaption.translated"]) self.translated=YES;
-        [self configure];
+        [self applyNative];
         return;
     }
     if (localOnly() || ![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"]) return;
-    __weak LRCPanel *weakSelf=self;
+    __weak JTLyricsBindingView *weakSelf=self;
     [CaptionClient.shared generate:current completion:^(NSString *status){
-        LRCPanel *panel=weakSelf;
+        JTLyricsBindingView *panel=weakSelf;
         if (!panel || current!=tracks) return;
-        panel.status=status;
-        [panel configure];
+        [panel applyNative];
     }];
-}
-- (UIMenu *)quickActionMenu {
-    if (localOnly()) {
-        UIAction *note=[UIAction actionWithTitle:@"本地验证 · LLM 已停用" image:nil identifier:nil handler:^(UIAction *a){}];
-        note.attributes=UIMenuElementAttributesDisabled;
-        return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[note]];
-    }
-    __weak LRCPanel *w=self;
-    BOOL on=[NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"];
-    NSMutableArray *options=[NSMutableArray array];
-    if (!on && [NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"].length && self.model.lines.count) {
-        UIAction *once=[UIAction actionWithTitle:@"仅翻译这首歌" image:[UIImage systemImageNamed:@"music.note"] identifier:nil handler:^(UIAction *a){
-            LRCPanel *p=w;
-            LRCTracks *snapshot=p.model;
-            NSString *host=[NSURL URLWithString:[NSUserDefaults.standardUserDefaults stringForKey:@"JTCaption.url"]].host;
-            UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"仅翻译这首歌？" message:[NSString stringWithFormat:@"本曲歌词将发送至 %@，可能产生费用。译文和发音将缓存在本机。不会开启自动翻译。",host] preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-            [alert addAction:[UIAlertAction actionWithTitle:@"翻译" style:UIAlertActionStyleDefault handler:^(UIAlertAction *act){
-                if (!snapshot || snapshot!=tracks || snapshot!=p.model) return;
-                p.translated=YES;
-                [CaptionClient.shared translateOnce:snapshot completion:^(NSString *result){
-                    if (snapshot!=tracks) return;
-                    p.status=result; [p configure];
-                }];
-            }]];
-            [[p presenter] presentViewController:alert animated:YES completion:nil];
-        }];
-        [options addObject:once];
-    }
-    if (on) {
-        UIAction *retry=[UIAction actionWithTitle:self.status ?: @"重新请求" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *a){ [w generate]; }];
-        [options addObject:retry];
-    } else if (self.status) {
-        UIAction *progress=[UIAction actionWithTitle:self.status image:nil identifier:nil handler:^(UIAction *a){}];
-        progress.attributes=UIMenuElementAttributesDisabled;
-        [options addObject:progress];
-    }
-    UIAction *hint=[UIAction actionWithTitle:@"更多设置请在「账户」中调整" image:[UIImage systemImageNamed:@"person.crop.circle"] identifier:nil handler:^(UIAction *a){}];
-    hint.attributes=UIMenuElementAttributesDisabled;
-    [options addObject:hint];
-    return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:options];
-}
-- (void)configure {
-    BOOL show=self.hasTranslation || self.hasReading;
-    self.menu=[UIMenu menuWithTitle:@"翻译和发音" children:@[
-        [self option:@"显示翻译" symbol:@"character.bubble" key:@"translated" allowed:_model.translations.count>0],
-        [self option:@"显示发音" symbol:@"waveform" key:@"roman" allowed:_model.readings.count>0],
-        [self option:@"隐藏原文" symbol:@"eye.slash" key:@"hideSource" allowed:show],
-        [self option:@"放大发音" symbol:@"textformat.size" key:@"largeReading" allowed:self.hasReading],
-        [self quickActionMenu]]];
-    self.backgroundColor=[UIColor colorWithWhite:1 alpha:show ? 0.94 : 0.19];
-    self.tintColor=show ? UIColor.blackColor : UIColor.whiteColor;
-    self.accessibilityValue=show ? @"已开启" : @"未开启";
-    [self applyNative];
 }
 - (void)applyNative {
     UIView *host=self.superview;
@@ -489,11 +413,11 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
         LRCTracks *extra=[[LRCTracks alloc] initWithData:data];
         NSUInteger merged=[current mergeSupplement:extra];
         event([NSString stringWithFormat:@"catalog matched=%lu",(unsigned long)merged]);
-        if (merged) [self configure];
+        if (merged) [self applyNative];
     }];
 }
 - (void)update {
-    if (_model!=tracks) { _model=tracks; _status=nil; [self configure]; [self generate]; }
+    if (_model!=tracks) { _model=tracks; [self applyNative]; [self generate]; }
     [self catalog];
 }
 - (void)bindRow:(UIView *)row {
@@ -530,38 +454,32 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
 }
 - (void)settingsChanged:(NSNotification *)n {
     [self reloadPrefs];
-    self.status=nil;
-    [self configure];
+    [self applyNative];
     [self generate];
 }
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     [_timer invalidate]; _timer=nil;
     if (self.window) {
-        __weak LRCPanel *weakSelf=self;
+        __weak JTLyricsBindingView *weakSelf=self;
         _timer=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *t){ refreshTime(); [weakSelf update]; }];
     }
 }
-- (void)nativeUpdate:(NSNotification *)n { if (n.object==_model) [self configure]; }
+- (void)nativeUpdate:(NSNotification *)n { if (n.object==_model) [self applyNative]; }
 - (void)attach:(UIView *)v {
-    self.translatesAutoresizingMaskIntoConstraints=NO;
-    self.layer.cornerRadius=21;
-    self.showsMenuAsPrimaryAction=YES;
-    self.accessibilityLabel=@"翻译和发音";
-    [self setImage:[UIImage systemImageNamed:@"character.bubble.fill"] forState:0];
+    // Use window attachment for the refresh timer without adding a control or hit area.
+    self.hidden=YES;
+    self.userInteractionEnabled=NO;
+    self.accessibilityElementsHidden=YES;
     [v addSubview:self];
-    [NSLayoutConstraint activateConstraints:@[
-        [self.trailingAnchor constraintEqualToAnchor:v.trailingAnchor constant:-23],
-        [self.widthAnchor constraintEqualToConstant:42],
-        [self.heightAnchor constraintEqualToConstant:42],
-        [self.bottomAnchor constraintEqualToAnchor:v.safeAreaLayoutGuide.bottomAnchor constant:-55]]];
     [self reloadPrefs];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(nativeUpdate:) name:@"JTNativeUpdated" object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(settingsChanged:) name:JTSettingsChangedNotification object:nil];
     _model=tracks;
-    [self configure]; [self generate];
+    [self applyNative]; [self generate];
 }
 - (void)dealloc {
+    [_timer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 @end
@@ -569,8 +487,8 @@ static BOOL renderLabel(UILabel *label,UILabel *reference,NSString *translation,
 static void bindNativeRow(UIView *row) {
     UIView *host=row.superview.superview;
     if (!host || !tracks || ![row respondsToSelector:@selector(accessibilityLyricLabel)]) return;
-    for (UIView *v in host.subviews) if (v.tag==786318 && [v isKindOfClass:LRCPanel.class]) {
-        [(LRCPanel *)v bindRow:row]; return;
+    for (UIView *v in host.subviews) if (v.tag==786318 && [v isKindOfClass:JTLyricsBindingView.class]) {
+        [(JTLyricsBindingView *)v bindRow:row]; return;
     }
 }
 static CGFloat requiredHeight(UILabel *label, CGFloat width) {
@@ -598,9 +516,9 @@ static void fitNativeLabel(UIView *row) {
     if (!tracks || (!tracks.translations.count && !tracks.readings.count)) return;
     UIView *host=[(UIViewController *)self viewIfLoaded];
     if (!host) return;
-    LRCPanel *panel=nil;
+    JTLyricsBindingView *panel=nil;
     for (UIView *v in host.subviews) {
-        if (v.tag==786318 && [v isKindOfClass:LRCPanel.class]) { panel=(LRCPanel *)v; break; }
+        if (v.tag==786318 && [v isKindOfClass:JTLyricsBindingView.class]) { panel=(JTLyricsBindingView *)v; break; }
     }
     if (!panel || (!panel.hasTranslation && !panel.hasReading)) return;
     for (UIView *scroll in host.subviews) {
@@ -748,8 +666,8 @@ static void attachAccountSettingsButton(UIViewController *vc) {
     if (![name hasSuffix:@"SyncedLyricsViewController"]) return;
     UIView *v=self.view;
     if ([v viewWithTag:786318]) return;
-    LRCPanel *panel=[LRCPanel new]; panel.tag=786318; [panel attach:v];
-    event([@"panel " stringByAppendingString:name]);
+    JTLyricsBindingView *panel=[JTLyricsBindingView new]; panel.tag=786318; [panel attach:v];
+    event(@"lyrics binding attached without button");
 }
 %end
 

@@ -155,8 +155,8 @@ int main(void) { @autoreleasepool {
     song.translations[@"jt-0"]=@"原轨0";
     __block NSString *finalStatus=nil;
     [client translateOnce:song force:NO completion:^(NSString *s){ finalStatus=s; }];
-    waitUntil(^BOOL{ return [finalStatus hasPrefix:@"生成完成"]; });
-    NSCAssert(calls==2,@"two-pass refine");
+    waitUntil(^BOOL{ return finalStatus.length && ![finalStatus hasPrefix:@"正在"]; });
+    NSCAssert([finalStatus hasPrefix:@"生成完成"] && calls==2,@"two-pass refine");
     NSCAssert([capturedPayloads.firstObject[@"song"][@"title"] isEqual:@"As It Was"],@"song metadata");
     NSArray *sentLines=capturedPayloads.firstObject[@"lines"];
     NSCAssert(sentLines.count==5 && [sentLines[0][@"id"] isEqual:@"0"] && [sentLines[4][@"id"] isEqual:@"4"],@"ordered lines");
@@ -170,15 +170,15 @@ int main(void) { @autoreleasepool {
     LRCTracks *fallbackSong=[[LRCTracks alloc] initWithData:[songXml dataUsingEncoding:4]];
     fallbackSong.title=@"Fallback";
     [client translateOnce:fallbackSong force:YES completion:^(NSString *s){ finalStatus=s; }];
-    waitUntil(^BOOL{ return [finalStatus hasPrefix:@"生成完成"]; });
-    NSCAssert(calls==2 && [fallbackSong.translations[@"jt-1"] isEqual:@"星光1"],@"pass 2 graceful fallback");
+    waitUntil(^BOOL{ return finalStatus.length && ![finalStatus hasPrefix:@"正在"]; });
+    NSCAssert([finalStatus hasPrefix:@"生成完成"] && calls==2 && [fallbackSong.translations[@"jt-1"] isEqual:@"星光1"],@"pass 2 graceful fallback");
 
-    // Force refresh ignores cache
+    // Force refresh ignores cache and overwrites prior LLM lines while keeping native tracks
     mode=3;
     calls=0;
     finalStatus=nil;
     [client translateOnce:song force:YES completion:^(NSString *s){ finalStatus=s; }];
-    waitUntil(^BOOL{ return [finalStatus hasPrefix:@"生成完成"]; });
-    NSCAssert(calls==2 && [song.translations[@"jt-0"] isEqual:@"原轨0"] && [song.translations[@"jt-2"] isEqual:@"新版译文"],@"force bypasses cache");
+    waitUntil(^BOOL{ return finalStatus.length && ![finalStatus hasPrefix:@"正在"]; });
+    NSCAssert([finalStatus hasPrefix:@"生成完成"] && calls==2 && [song.translations[@"jt-0"] isEqual:@"原轨0"] && [song.translations[@"jt-2"] isEqual:@"新版译文"],@"force bypasses cache");
     return 0;
 } }

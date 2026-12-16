@@ -476,9 +476,11 @@ static NSString *reviewSystemPrompt(NSString *lang, BOOL needsReading) {
         NSDictionary *line=r.lines[i];
         NSString *key=line[@"key"], *s=line[@"text"];
         if (!key.length || !s.length) continue;
-        if (r.translations[key]) [nativeTr addObject:key];
-        if (r.readings[key]) [nativeRd addObject:key];
-        if (r.translations[key] && r.readings[key]) continue;
+        BOOL hasNativeTr=r.translations[key] && ![r.generatedTranslations containsObject:key];
+        BOOL hasNativeRd=r.readings[key] && ![r.generatedReadings containsObject:key];
+        if (hasNativeTr) [nativeTr addObject:key];
+        if (hasNativeRd) [nativeRd addObject:key];
+        if (force ? (hasNativeTr && hasNativeRd) : (r.translations[key] && r.readings[key])) continue;
         totalBytes+=[s lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         [targets addObject:@{@"lineIndex":@(i),@"key":key,@"text":s}];
     }
@@ -501,13 +503,13 @@ static NSString *reviewSystemPrompt(NSString *lang, BOOL needsReading) {
             NSString *k=targets[i][@"key"];
             if (![nativeTr containsObject:k]) {
                 NSString *tr=row[@"translation"];
-                if ([tr length]) r.translations[k]=tr;
-                else [r.translations removeObjectForKey:k];
+                if ([tr length]) { r.translations[k]=tr; [r.generatedTranslations addObject:k]; }
+                else { [r.translations removeObjectForKey:k]; [r.generatedTranslations removeObject:k]; }
             }
             if (![nativeRd containsObject:k]) {
                 NSString *rd=row[@"reading"];
-                if ([rd length]) r.readings[k]=rd;
-                else [r.readings removeObjectForKey:k];
+                if ([rd length]) { r.readings[k]=rd; [r.generatedReadings addObject:k]; }
+                else { [r.readings removeObjectForKey:k]; [r.generatedReadings removeObject:k]; }
             }
         }
     };

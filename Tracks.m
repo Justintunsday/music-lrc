@@ -20,6 +20,8 @@ static double stamp(NSString *s) {
     _lines=[NSMutableArray array];
     _translations=[NSMutableDictionary dictionary];
     _readings=[NSMutableDictionary dictionary];
+    _generatedTranslations=[NSMutableSet set];
+    _generatedReadings=[NSMutableSet set];
     _songwriters=[NSMutableArray array];
     ranking=[NSMutableDictionary dictionary];
     NSXMLParser *p=[[NSXMLParser alloc] initWithData:data];

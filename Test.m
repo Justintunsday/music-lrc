@@ -79,9 +79,12 @@ int main(void) { @autoreleasepool {
     NSCAssert([[CaptionClient endpoint:@"https://example.org"].path isEqual:@"/v1/chat/completions"],@"normalize");
     NSCAssert(![CaptionClient endpoint:@"http://example.org"],@"HTTPS only");
 
-    NSCAssert(![CaptionClient needsReadingForLines:@[@"As it was",@"Café résumé",@"Xin chào ♪"]],@"latin skips reading");
-    NSCAssert([CaptionClient needsReadingForLines:@[@"Hello",@"夜空の星"]],@"cjk needs reading");
-    NSCAssert([CaptionClient needsReadingForLines:@[@"사랑해"]],@"hangul needs reading");
+    NSArray *latinLines=@[@"As it was",@"Café résumé",@"Xin chào ♪"];
+    NSArray *cjkLines=@[@"Hello",@"夜空の星"];
+    NSArray *hangulLines=@[@"사랑해"];
+    NSCAssert(![CaptionClient needsReadingForLines:latinLines],@"latin skips reading");
+    NSCAssert([CaptionClient needsReadingForLines:cjkLines],@"cjk needs reading");
+    NSCAssert([CaptionClient needsReadingForLines:hangulLines],@"hangul needs reading");
 
     NSDictionary *reply=@{@"choices":@[@{@"message":@{@"content":@"{\"0\":{\"translation\":\"星\",\"reading\":\"hoshi\"}}"}}]};
     NSData *data=[NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
@@ -92,7 +95,9 @@ int main(void) { @autoreleasepool {
 
     NSDictionary *fixesBody=@{@"choices":@[@{@"message":@{@"content":@"{\"fixes\":{\"0\":{\"translation\":\"改\"}}}"}}]};
     NSDictionary *fixes=[CaptionClient decodeFixes:[NSJSONSerialization dataWithJSONObject:fixesBody options:0 error:nil] count:2];
-    NSCAssert([fixes[@"0"][@"translation"] isEqual:@"改"] && ![CaptionClient decodeFixes:[NSJSONSerialization dataWithJSONObject:@{@"choices":@[@{@"message":@{@"content":@"{\"fixes\":{\"9\":{\"translation\":\"x\"}}}"}}]} options:0 error:nil] count:2],@"fixes validation");
+    NSDictionary *badFixesBody=@{@"choices":@[@{@"message":@{@"content":@"{\"fixes\":{\"9\":{\"translation\":\"x\"}}}"}}]};
+    NSData *badFixesData=[NSJSONSerialization dataWithJSONObject:badFixesBody options:0 error:nil];
+    NSCAssert([fixes[@"0"][@"translation"] isEqual:@"改"] && ![CaptionClient decodeFixes:badFixesData count:2],@"fixes validation");
 
     NSCAssert(![NSUserDefaults.standardUserDefaults boolForKey:@"JTCaption.consent"],@"opt in");
     NSString *side=@"<tt xmlns:ttm='urn:test'><body><p begin='1.1s' end='3s'>Hi 猫<span ttm:role='x-translation'>你好</span><span ttm:role='x-roman'>Hi mao</span><span ttm:role='x-bg'>ah</span></p></body></tt>";
